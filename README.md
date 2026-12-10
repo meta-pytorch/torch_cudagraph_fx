@@ -112,6 +112,13 @@ Currently, this annotation is supported by CGFX.
 See the [`torch_cudagraph_fx.trace_leaf` implementation](torch_cudagraph_fx/custom_ops/custom_ops.py)
 for argument and mutation annotations.
 
+A leaf's FX node takes and returns flat leaves. Printed graphs and FX's
+generated code call the leaf as it was called, such as
+`torch.ops.ns.op(x, (y, z), eps = c0)`, building each dataclass argument with
+its constructor on the line before. The graph reads the leaf's flat outputs, so
+a single result is used directly, and a nested result goes through
+`torch.utils._pytree.tree_leaves`.
+
 ### Events
 
 Native event calls (`torch.cuda.Event.record()`, `Stream.wait_event()`) are
@@ -265,6 +272,11 @@ call then runs its file's `run`, passing the call site's constants:
 path. Constants are arguments, so regions that differ only in constant values
 share one kernel; `SPEC` lists each constant's type, with the value from the
 call that created the file as an `example`.
+
+A reference is FX's generated code for the region with the imports it uses, so
+it calls trace leaves as printed graphs do. Overload names, such as
+`t3fbb_1c0e4b2a`, list the input leaf kinds with a digest of the schema and
+pytree specs, and do not appear in cache files.
 
 A cached region can hold ATen and prims operators, and Python operators defined
 with `torch.library.custom_op`, `triton_op` or `torch_cudagraph_fx.custom_op`,

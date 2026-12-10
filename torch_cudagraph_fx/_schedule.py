@@ -11,7 +11,7 @@ import operator
 from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable, TypeAlias
+from typing import Any, TypeAlias
 
 import torch
 import torch.fx as fx
@@ -36,12 +36,6 @@ Storage: TypeAlias = int | str | None
 RNG_STATE = "rng_state"
 _COMMUNICATION = {"c10d", "_c10d_functional", "_c10d_functional_autograd"}
 _FUNCTIONAL_HIGHER_ORDER_OPS = {"flex_attention", "flex_attention_backward"}
-
-
-@runtime_checkable
-class PythonOpOverload(Protocol):
-    _custom_op: Any
-    _custom_op_overload_name: str
 
 
 def is_barrier(node: fx.Node) -> bool:

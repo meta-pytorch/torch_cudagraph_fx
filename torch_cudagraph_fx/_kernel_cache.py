@@ -29,10 +29,13 @@ from typing import Any
 import torch
 import torch.fx as fx
 from torch._library.custom_ops import OPDEFS
+from torch.fx.graph_module import _format_import_block
+from torch.package import sys_importer
 from torch.utils._pytree import tree_map
 from torch_cudagraph_fx._interpreter import fused_op, loaded_kernels
 from torch_cudagraph_fx._metadata import node_metadata, node_tensor_meta
-from torch_cudagraph_fx._schedule import constant_type, is_fusable, PythonOpOverload
+from torch_cudagraph_fx._schedule import constant_type, is_fusable
+from torch_cudagraph_fx._structured_graph import PythonOpOverload
 
 
 def _constant_source(value: Any) -> str:
@@ -186,52 +189,19 @@ def _specialization_key(spec: dict[str, Any]) -> str:
     return _digest({**spec, "inputs": inputs})
 
 
-def _source(value: Any, region: str) -> str:
-    if isinstance(value, fx.Node):
-        return value.name
-    if isinstance(value, list):
-        return f"[{', '.join(_source(v, region) for v in value)}]"
-    if isinstance(value, tuple):
-        items = ", ".join(_source(v, region) for v in value)
-        return f"({items},)" if len(value) == 1 else f"({items})"
-    if value is None or type(value) in (bool, int, float, str):
-        return _constant_source(value)
-    raise ValueError(f"cached region {region} has an unsupported argument: {value!r}")
-
-
-def _reference_source(gm: fx.GraphModule, dependencies: tuple, region: str) -> str:
-    """Call each operator overload directly: FX's generated code would call trace
-    leaves through their overload packets. Values are released after their last
-    use, as in FX's generated code."""
-    released: dict[fx.Node, list[str]] = {}
-    seen: set[fx.Node] = set()
-    for node in reversed(gm.graph.nodes):
-        for used in node.all_input_nodes:
-            if used not in seen:
-                seen.add(used)
-                released.setdefault(node, []).append(used.name)
+def _reference_source(gm: fx.GraphModule, dependencies: tuple) -> str:
+    """FX's generated code for the region, as printed graphs show it, with the
+    imports it uses."""
+    code = gm.graph.python_code("self")
+    used = {n.id for n in ast.walk(ast.parse(code.src)) if isinstance(n, ast.Name)}
+    imports = _format_import_block(
+        {name: obj for name, obj in code.globals.items() if name in used},
+        sys_importer,
+    )
+    modules = "".join(f"\nimport {module}" for module, _ in dependencies)
     params = ", ".join(n.name for n in gm.graph.nodes if n.op == "placeholder")
-    lines = [f"def reference({params}):"]
-    for node in gm.graph.nodes:
-        if node.op == "placeholder":
-            continue
-        if node.op == "output":
-            lines.append(f"    return {_source(node.args[0], region)}")
-            continue
-        if node.target is operator.getitem:
-            line = f"{node.name} = {node.args[0].name}[{node.args[1]!r}]"
-        else:
-            target = f"torch.ops.{node.target}"
-            if isinstance(node.target, PythonOpOverload):
-                target += f".{node.target._custom_op_overload_name}"
-            args = [_source(a, region) for a in node.args]
-            args += [f"{k}={_source(v, region)}" for k, v in node.kwargs.items()]
-            line = f"{node.name} = {target}({', '.join(args)})"
-        if node in released:
-            line += f";  {' = '.join(released[node])} = None"
-        lines.append(f"    {line}")
-    imports = ["import torch", *(f"import {module}" for module, _ in dependencies)]
-    return "\n".join(imports) + "\n\n" + "\n".join(lines) + "\n"
+    _, body = code.src.strip().split("\n", 1)
+    return f"{imports}{modules}\n\ndef reference({params}):\n{body}\n"
 
 
 def _environment(gm: fx.GraphModule) -> dict[str, Any]:
@@ -311,7 +281,7 @@ def _lookup(
 ) -> tuple[Any, dict[str, str]]:
     normalized = _normalize(gm, region)
     dependencies = _dependencies(normalized, region)
-    reference = _reference_source(normalized, dependencies, region)
+    reference = _reference_source(normalized, dependencies)
     pattern = pattern_key(normalized, dependencies)
     spec = {
         **_interface(normalized, region, args),

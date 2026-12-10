@@ -18,18 +18,12 @@ assignments with a ``# @override`` comment, and keep these comments when editing
 
 from __future__ import annotations
 
-import contextlib
-import dataclasses
-from collections.abc import Iterator
 from typing import Any, TYPE_CHECKING
 
 import torch
 import torch.fx.graph
 import torch.utils._pytree as pytree
-from torch_cudagraph_fx.custom_ops.schema import (
-    _OVERLOAD_PREFIX,
-    decode_overload_name,
-)
+from torch_cudagraph_fx._structured_graph import structured_graph
 
 if TYPE_CHECKING:
     from torch_cudagraph_fx.custom_ops.custom_ops import CustomOp
@@ -125,24 +119,12 @@ class DispatchlessOpOverloadPacket(torch._ops.OpOverloadPacket):
         return [op._custom_op_overload_name for op in self._custom_op._cache.values()]
 
     def __getattr__(self, key: str) -> Any:
-        # An overload name is a reversible encoding of the schema + pytree specs, so
-        # packet.<name> reconstructs the overload even for a calling convention that
-        # has not been traced yet. _get_or_create_overload deduplicates existing ones.
-        if not key.startswith(_OVERLOAD_PREFIX):
+        if key.startswith("__"):
             raise AttributeError(key)
-        try:
-            metadata = decode_overload_name(key)
-            in_spec = pytree.treespec_loads(metadata["in_spec"])
-            out_spec = (
-                None
-                if metadata["out_spec"] is None
-                else pytree.treespec_loads(metadata["out_spec"])
-            )
-        except Exception as error:
-            raise AttributeError(key) from error
-        return self._custom_op._get_or_create_overload(
-            metadata["schema"], in_spec, out_spec
-        )
+        for op in self._custom_op._cache.values():
+            if op._custom_op_overload_name == key:
+                return op
+        raise AttributeError(key)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self._custom_op(*args, **kwargs)
@@ -159,57 +141,6 @@ class DispatchlessOpOverloadPacket(torch._ops.OpOverloadPacket):
         return self._overload_names
 
 
-def _register_display_types(value: Any) -> None:
-    # A pytree dataclass reprs as its constructor (Box(t=...)) with a bare,
-    # unimported name; register the type as an FX custom builtin so that spelling
-    # resolves in generated-code globals, making structured gm.code replayable.
-    if isinstance(value, (tuple, list)):
-        for item in value:
-            _register_display_types(item)
-    elif isinstance(value, dict):
-        for item in value.values():
-            _register_display_types(item)
-    elif dataclasses.is_dataclass(value) and not isinstance(value, type):
-        cls = type(value)
-        existing = torch.fx.graph._custom_builtins.get(cls.__name__)
-        if existing is not None and existing.obj is not cls:
-            raise RuntimeError(
-                f"FX custom builtin name {cls.__name__!r} is already registered "
-                "for a different class"
-            )
-        if existing is None:
-            torch.fx.graph._register_custom_builtin(
-                cls.__name__, f"from {cls.__module__} import {cls.__name__}", cls
-            )
-        for field in dataclasses.fields(value):
-            _register_display_types(getattr(value, field.name))
-
-
-@contextlib.contextmanager
-def _structured_display(graph: torch.fx.Graph) -> Iterator[None]:
-    # TODO: Show structured custom-op outputs in printed graphs.
-    # Node args are flat (for BC); temporarily restore the structured pytree form
-    # (from in_spec) for printouts. No-op for flat calls, so compile graphs are
-    # untouched.
-    saved: list[tuple[torch.fx.Node, Any, Any]] = []
-    for node in graph.nodes:
-        if not isinstance(node.target, DispatchlessOpOverload):
-            continue
-        new_args, new_kwargs = pytree.tree_unflatten(
-            list(node.args), node.target._in_spec
-        )
-        if new_args != node.args or new_kwargs != node.kwargs:
-            _register_display_types(new_args)
-            _register_display_types(new_kwargs)
-            saved.append((node, node.args, node.kwargs))
-            node.args, node.kwargs = new_args, new_kwargs
-    try:
-        yield
-    finally:
-        for node, args, kwargs in saved:
-            node.args, node.kwargs = args, kwargs
-
-
 def _install_global_hooks() -> None:
     # str(gm.graph) renders a call target via the Node._pretty_print_target
     # staticmethod, which doesn't dispatch to the target -- delegate to ours.
@@ -222,17 +153,15 @@ def _install_global_hooks() -> None:
 
     torch.fx.Node._pretty_print_target = staticmethod(pretty_print_target)
 
-    # Printouts restore the structured (pytree) arg form; node args stay flat.
+    # Printouts and generated code call trace leaves as they were called.
     orig_python_code = torch.fx.Graph.python_code
     orig_graph_str = torch.fx.Graph.__str__
 
     def python_code(self: torch.fx.Graph, *args: Any, **kwargs: Any) -> Any:
-        with _structured_display(self):
-            return orig_python_code(self, *args, **kwargs)
+        return orig_python_code(structured_graph(self), *args, **kwargs)
 
     def graph_str(self: torch.fx.Graph) -> str:
-        with _structured_display(self):
-            return orig_graph_str(self)
+        return orig_graph_str(structured_graph(self))
 
     torch.fx.Graph.python_code = python_code
     torch.fx.Graph.__str__ = graph_str

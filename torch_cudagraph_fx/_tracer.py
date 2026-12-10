@@ -51,6 +51,7 @@ from torch_cudagraph_fx._metadata import (
     StackTraceMetadataProvider,
     StreamMetadataProvider,
 )
+from torch_cudagraph_fx._structured_graph import structured_graph
 
 _FX_LITERAL_TYPES = (
     type(None),
@@ -94,6 +95,8 @@ def _print_readable_with_streams(
     if graph is None or not isinstance(graph, torch.fx.Graph):
         raise AssertionError("print_readable must be used on a module with a graph")
 
+    # Number the nodes of the graph that generates the code.
+    graph = structured_graph(graph)
     nodes = list(graph.nodes)
 
     def add_stream_comments(

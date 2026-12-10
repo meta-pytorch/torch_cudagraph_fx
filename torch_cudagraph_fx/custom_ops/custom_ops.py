@@ -25,7 +25,7 @@ from torch_cudagraph_fx.custom_ops.dispatchless_op_overload import (
     DispatchlessOpOverload,
     DispatchlessOpOverloadPacket,
 )
-from torch_cudagraph_fx.custom_ops.schema import encode_overload_name
+from torch_cudagraph_fx.custom_ops.schema import make_overload_name
 from torch_cudagraph_fx.custom_ops.tracing import trace_custom_op
 
 try:
@@ -164,15 +164,8 @@ class CustomOp:
         if op is not None:
             return op
 
-        overload_name = encode_overload_name(
-            {
-                "v": 1,
-                "schema": schema_body,
-                "in_spec": pytree.treespec_dumps(in_spec),
-                "out_spec": (
-                    None if out_spec is None else pytree.treespec_dumps(out_spec)
-                ),
-            }
+        overload_name = make_overload_name(
+            self.qualname, schema_body, in_spec, out_spec
         )
         # Avoid the dispatcher's 64-arg limit via our own kind of OpOverload.
         schema = torch._C.parse_schema(

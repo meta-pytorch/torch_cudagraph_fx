@@ -9,30 +9,66 @@ from __future__ import annotations
 import operator
 import os
 import re
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any, NamedTuple
 from unittest.mock import patch
 
 import expecttest
 import torch
 import torch.fx as fx
 import torch_cudagraph_fx._kernel_cache as kernel_cache
+from torch.package.importer import ObjNotFoundError
 from torch.utils._pytree import tree_structure
+from torch.utils.checkpoint import CheckpointPolicy
 from torch_cudagraph_fx import (
     custom_op,
     fused_op,
     make_cudagraph_fx,
+    register_dataclass_pytree,
     SchedulePlan,
     substitute_with_kernels,
 )
 from torch_cudagraph_fx._interpreter import CudaGraphFxInterpreter
 from torch_cudagraph_fx._metadata import CUDAGRAPH_FX_METADATA_KEY, node_metadata
+from torch_cudagraph_fx._structured_graph import PythonOpOverload
 from utils import requires_gpus
 
 
 @torch.library.custom_op("cgfx_kernel_cache_test::library_neg", mutates_args=())
 def _library_neg(x: torch.Tensor) -> torch.Tensor:
     return -x
+
+
+@custom_op("cgfx_kernel_cache_test::scale_by")
+def _scale_by(x: torch.Tensor, factor: Enum) -> torch.Tensor:
+    return x * factor.value
+
+
+@custom_op("cgfx_kernel_cache_test::neg_tuple")
+def _neg_tuple(x: torch.Tensor) -> tuple[torch.Tensor]:
+    return (-x,)
+
+
+class _Offsets(NamedTuple):
+    start: int
+    end: int
+
+
+@dataclass
+class _Batch:
+    values: list[torch.Tensor]
+    offsets: _Offsets
+
+
+register_dataclass_pytree(_Batch)
+
+
+@custom_op("cgfx_kernel_cache_test::with_batch")
+def _with_batch(*, batch: _Batch) -> dict[str, list[_Batch]]:
+    return {"out": [_Batch([batch.values[0] + sum(batch.offsets)], batch.offsets)]}
 
 
 # An operator defined without custom_op, whose definition the cache cannot find.
@@ -106,6 +142,13 @@ def _kinds(gm: fx.GraphModule) -> dict[str, str]:
     }
 
 
+def _overload(op: Any, schema: str, *args: Any) -> torch.library.OpOverload:
+    tensor = torch.ones(2)
+    return op._get_or_create_overload(
+        schema, tree_structure(((tensor, *args), {})), tree_structure(tensor)
+    )
+
+
 def _cpu_region(
     *,
     custom: bool = False,
@@ -118,16 +161,11 @@ def _cpu_region(
         def neg(x: torch.Tensor) -> torch.Tensor:
             return -x
 
-        tensor = torch.ones(2)
-        target = neg._get_or_create_overload(
-            "(Tensor x) -> Tensor",
-            tree_structure(((tensor,), {})),
-            tree_structure(tensor),
-        )
+        target = _overload(neg, "(Tensor x) -> Tensor")
     graph = fx.Graph()
     value = graph.placeholder("value")
     result = graph.call_function(target, (value, *args))
-    if custom:
+    if isinstance(target, PythonOpOverload):
         result = graph.call_function(operator.getitem, (result, 0))
     graph.output(result)
     for i, node in enumerate(graph.nodes):
@@ -231,10 +269,10 @@ class TestCudaGraphFxKernelCache(expecttest.TestCase):
             substitute_with_kernels(gm, tmp_dir)
             path = _cache_file(gm)
             source = path.read_text()
-            call = re.search(r"torch\.ops\.cgfx_kernel_cache_test\.neg\.\w+", source)
-            assert call is not None
+            call = "torch.ops.cgfx_kernel_cache_test.neg"
+            assert call in source
             changes = (
-                source.replace(call.group(0), "torch.ops.aten.relu.default"),
+                source.replace(call, "torch.ops.aten.relu.default"),
                 source.replace("import torch\n", "import torch as other\n"),
                 source.replace("import torch\n", ""),
                 source + "\nimport operator as torch\n",
@@ -298,6 +336,115 @@ class TestCudaGraphFxKernelCache(expecttest.TestCase):
             ):
                 substitute_with_kernels(
                     _cpu_region(target=all_reduce, args=("sum", "group")), tmp_dir
+                )
+
+    def test_reference_calls_trace_leaves_as_written(self) -> None:
+        value = torch.tensor([1.0, -2.0])
+        with TemporaryDirectory() as tmp_dir:
+            gm = _cpu_region(custom=True)
+            substitute_with_kernels(gm, tmp_dir)
+            torch.testing.assert_close(gm(value), -value)
+            source = _cache_file(gm).read_text()
+            start, end = source.index("import torch\n"), source.index("def impl(")
+            reference = source[start:end].replace(__name__, "tests.test_kernel_cache")
+            # A single result replaces the getitem that reads it.
+            self.assertExpectedInline(
+                reference,
+                """\
+import torch
+import tests.test_kernel_cache
+
+def reference(in0):
+    v1 = torch.ops.cgfx_kernel_cache_test.neg(in0);  in0 = None
+    return v1
+
+""",
+            )
+            (name,) = torch.ops.cgfx_kernel_cache_test.neg.overloads()
+            assert re.fullmatch("t_[0-9a-f]{8}", name)
+            assert name not in source
+
+            # Loading the file needs only the operator, not a traced overload.
+            @custom_op("cgfx_kernel_cache_test::neg")
+            def neg(x: torch.Tensor) -> torch.Tensor:
+                return -x
+
+            namespace: dict[str, Any] = {}
+            exec(compile(source, "cache", "exec"), namespace)
+            torch.testing.assert_close(namespace["reference"](value), -value)
+            assert not neg._cache
+
+            neg_tuple = _neg_tuple._get_or_create_overload(
+                "(Tensor x) -> Tensor",
+                tree_structure(((value,), {})),
+                tree_structure((value,)),
+            )
+            gm = _cpu_region(target=neg_tuple)
+            substitute_with_kernels(gm, tmp_dir)
+            torch.testing.assert_close(gm(value), -value)
+            source = _cache_file(gm).read_text()
+            call = "v1 = torch.ops.cgfx_kernel_cache_test.neg_tuple(in0);"
+            assert call in source
+
+    def test_reference_constructs_dataclasses_and_named_tuples(self) -> None:
+        x = torch.tensor([1.0, -2.0])
+        batch = _Batch([x], _Offsets(2, 3))
+        op = _with_batch._get_or_create_overload(
+            "(Tensor x, SymInt start, SymInt end) -> (Tensor, SymInt, SymInt)",
+            tree_structure(((), {"batch": batch})),
+            tree_structure({"out": [batch]}),
+        )
+        assert op._custom_op_overload_name.startswith("tii_")
+        with TemporaryDirectory() as root:
+            gm = _cpu_region(target=op, args=(2, 3))
+            substitute_with_kernels(gm, root)
+            torch.testing.assert_close(gm(x), x + 5)
+            source = _cache_file(gm).read_text()
+            assert "_batch = _Batch(values = [in0], offsets = " in source
+            assert "_Offsets(2, 3));" in source
+            assert "with_batch(batch = _batch);" in source
+            # A nested result is flattened for the getitem that reads it.
+            assert "v1_leaves = torch.utils._pytree.tree_leaves(v1);" in source
+            assert f"\nfrom {__name__} import _Batch\n" in source
+            _with_batch._cache.clear()
+            namespace: dict[str, Any] = {}
+            exec(compile(source, "cache", "exec"), namespace)
+            torch.testing.assert_close(namespace["reference"](x), x + 5)
+
+    def test_reference_imports_enum_arguments(self) -> None:
+        schema = "(Tensor x, Any factor) -> Tensor"
+        value = torch.tensor([1.0, -2.0])
+        with TemporaryDirectory() as tmp_dir:
+            # An enum from a module that the operator's module does not provide.
+            for factor in (
+                CheckpointPolicy.PREFER_SAVE,
+                CheckpointPolicy.MUST_RECOMPUTE,
+            ):
+                scale_by = _overload(_scale_by, schema, factor)
+                gm = _cpu_region(target=scale_by, args=(factor,))
+                substitute_with_kernels(gm, tmp_dir)
+                assert _kinds(gm) == {"region": "reference"}
+                torch.testing.assert_close(
+                    gm(value), value * factor.value, rtol=0, atol=0
+                )
+                source = _cache_file(gm).read_text()
+                assert (
+                    f"torch.utils.checkpoint.CheckpointPolicy.{factor.name}" in source
+                )
+            # The member is part of the reference, so each one selects its own kernel.
+            assert len(list(Path(tmp_dir).glob("pat_*/*.py"))) == 2
+
+            class Local(Enum):
+                ONE = 1
+
+            # The reference must import the class by name.
+            with self.assertRaises(ObjNotFoundError):
+                substitute_with_kernels(
+                    _cpu_region(
+                        target=_overload(_scale_by, schema, Local.ONE),
+                        args=(Local.ONE,),
+                    ),
+                    tmp_dir,
                 )
 
     @requires_gpus(1)

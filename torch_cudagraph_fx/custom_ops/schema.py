@@ -6,10 +6,9 @@
 
 from __future__ import annotations
 
-import base64
+import hashlib
 import inspect
-import json
-import zlib
+import itertools
 from enum import Enum
 from typing import Any, Literal
 
@@ -214,23 +213,31 @@ def build_schema_body(
     return f"({args_decl}) -> {ret_decl}"
 
 
-# ---- Overload-name codec ----
-#
-# The overload name is a reversible encoding of the metadata (schema body + pytree
-# specs), so an overload's full identity can be recovered from its name alone.
+# ---- Overload names ----
 
-_OVERLOAD_PREFIX = "pt_"
+_LEAF_KINDS = {
+    "Tensor": "t",
+    "int": "i",
+    "float": "f",
+    "bool": "b",
+    "str": "s",
+    "NoneType": "n",
+    "ScalarType": "d",
+    "Device": "v",
+}
 
 
-def encode_overload_name(metadata: dict[str, Any]) -> str:
-    payload = zlib.compress(
-        json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode()
-    )
-    return _OVERLOAD_PREFIX + base64.b32encode(payload).decode().rstrip("=").lower()
-
-
-def decode_overload_name(overload_name: str) -> dict[str, Any]:
-    """Inverse of encode_overload_name: recover the metadata from the name."""
-    encoded = overload_name.removeprefix(_OVERLOAD_PREFIX).upper()
-    padding = "=" * (-len(encoded) % 8)  # b32decode needs the stripped padding back
-    return json.loads(zlib.decompress(base64.b32decode(encoded + padding)))
+def make_overload_name(
+    qualname: str,
+    schema_body: str,
+    in_spec: pytree.TreeSpec,
+    out_spec: pytree.TreeSpec | None,
+) -> str:
+    """E.g. "t3fbb_1c0e4b2a" for three tensors, a float and two bools, then a
+    digest of the schema and pytree specs. o stands for any other leaf type."""
+    arguments = torch._C.parse_schema(qualname + schema_body).arguments
+    kinds = [_LEAF_KINDS.get(str(arg.real_type), "o") for arg in arguments]
+    runs = [(kind, len(list(run))) for kind, run in itertools.groupby(kinds)]
+    tag = "".join(kind * n if n < 3 else f"{kind}{n}" for kind, n in runs)
+    digest = hashlib.sha256(repr((schema_body, in_spec, out_spec)).encode())
+    return f"{tag}_{digest.hexdigest()[:8]}"

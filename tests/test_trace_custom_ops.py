@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 from typing import Any
@@ -36,10 +37,7 @@ from torch_cudagraph_fx._metadata import node_fx_id, node_metadata, node_tensor_
 from torch_cudagraph_fx._references import is_trace_reference
 from torch_cudagraph_fx._tracer import _CudagraphFxDispatchMode
 from torch_cudagraph_fx.custom_ops.arg_path import parse_arg_path
-from torch_cudagraph_fx.custom_ops.schema import (
-    decode_overload_name,
-    encode_overload_name,
-)
+from torch_cudagraph_fx.custom_ops.schema import make_overload_name
 from utils import requires_gpus
 
 
@@ -168,8 +166,7 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0):
         # stream 0
         enabled = torch.ops.cudagraph_fx_test.enabled(arg_0);  arg_0 = None
-        getitem = enabled[0];  enabled = None
-        return (getitem,)""",
+        return (enabled,)""",
         )
         node = next(node for node in trace.graph.nodes if node.name == "enabled")
         self.assertTrue(node.target._schema.arguments[0].alias_info.is_write)
@@ -230,10 +227,9 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0, arg_1):
         # stream 0
         source_issue = torch.ops.cudagraph_fx_test.source_issue(arg_0);  arg_0 = None
-        getitem = source_issue[0];  source_issue = None
         # stream 0
-        handle_wait = torch.ops.cudagraph_fx_test.handle_wait(getitem, arg_1);  handle_wait = None
-        return (arg_1, getitem)""",
+        handle_wait = torch.ops.cudagraph_fx_test.handle_wait(source_issue, arg_1);  handle_wait = None
+        return (arg_1, source_issue)""",
         )
         replay_x = torch.zeros_like(x)
         result, handle = trace.replay(Source(3.0), replay_x)
@@ -306,17 +302,16 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0):
         # stream 0
         flat_mapping_output = torch.ops.cudagraph_fx_test.flat_mapping_output(arg_0)
-        getitem = flat_mapping_output[0]
-        getitem_1 = flat_mapping_output[1];  flat_mapping_output = None
+        flat_mapping_output_leaves = torch.utils._pytree.tree_leaves(flat_mapping_output);  flat_mapping_output = None
+        getitem = flat_mapping_output_leaves[0]
+        getitem_1 = flat_mapping_output_leaves[1];  flat_mapping_output_leaves = None
         # stream 0
         flat_tensor_output = torch.ops.cudagraph_fx_test.flat_tensor_output(arg_0);  arg_0 = None
-        getitem_2 = flat_tensor_output[0];  flat_tensor_output = None
-        return (getitem, getitem_1, getitem_2)""",
+        return (getitem, getitem_1, flat_tensor_output)""",
         )
         self.assertEqual(trace.print_readable(print_output=False), readable)
         graph_text = str(trace.graph)
-        self.assertIn("args = (%flat_mapping_output, 0)", graph_text)
-        self.assertIn("args = (%flat_tensor_output, 0)", graph_text)
+        self.assertIn("args = (%flat_mapping_output_leaves, 0)", graph_text)
         self.assertEqual(str(trace.graph), graph_text)
         self.assertEqual(
             tuple(
@@ -330,6 +325,11 @@ class GraphModule(torch.nn.Module):
         actual_flat, actual_spec = pytree.tree_flatten(actual)
         expected_flat, expected_spec = pytree.tree_flatten(expected)
         assert actual_spec == expected_spec
+        # The generated code reads the flat outputs of each call.
+        for generated, expected_leaf in zip(
+            trace.graph_module(tensor), expected_flat, strict=True
+        ):
+            torch.testing.assert_close(generated, expected_leaf, rtol=0, atol=0)
         for actual_leaf, expected_leaf in zip(actual_flat, expected_flat, strict=True):
             assert isinstance(actual_leaf, torch.Tensor)
             assert isinstance(expected_leaf, torch.Tensor)
@@ -374,11 +374,10 @@ class GraphModule(torch.nn.Module):
         getitem_1 = viewy[1];  viewy = None
         # stream 0
         mutator = torch.ops.cudagraph_fx_test.mutator([arg_0, arg_1], 1.0);  arg_0 = None
-        getitem_2 = mutator[0];  mutator = None
         # stream 0
         add_tensor = torch.ops.aten.add.Tensor(getitem, getitem_1);  getitem = getitem_1 = None
         # stream 0
-        add_tensor_1 = torch.ops.aten.add.Tensor(add_tensor, getitem_2);  add_tensor = getitem_2 = None
+        add_tensor_1 = torch.ops.aten.add.Tensor(add_tensor, mutator);  add_tensor = mutator = None
         # stream 0
         add_tensor_2 = torch.ops.aten.add.Tensor(add_tensor_1, arg_1);  add_tensor_1 = arg_1 = None
         return (add_tensor_2,)""",
@@ -393,7 +392,7 @@ class GraphModule(torch.nn.Module):
         torch.testing.assert_close(replay_b, eager_b, rtol=0, atol=0)
 
     @requires_gpus(1)
-    def test_overload_identity_codec_and_reconstruction(self) -> None:
+    def test_overload_names(self) -> None:
         @custom_op("cudagraph_fx_test::identity")
         def identity(tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
             return tensor.view(-1), tensor * 2
@@ -418,16 +417,17 @@ class GraphModule(torch.nn.Module):
 
         overload = next(iter(identity._cache.values()))
         name = _overload_name(identity)
-        metadata = decode_overload_name(name)
-        assert name.startswith("pt_")
-        assert metadata["schema"] == "(Tensor(a0) tensor) -> (Tensor(a0), Tensor)"
-        assert encode_overload_name(metadata) == name
-
-        identity._cache.clear()
-        rebuilt = getattr(torch.ops.cudagraph_fx_test.identity, name)
-        assert str(rebuilt._schema) == str(overload._schema)
+        assert re.fullmatch("t_[0-9a-f]{8}", name)
+        assert getattr(torch.ops.cudagraph_fx_test.identity, name) is overload
+        assert str(overload._schema) == (
+            f"cudagraph_fx_test::identity.{name}"
+            "(Tensor(a0) tensor) -> (Tensor(a0), Tensor)"
+        )
         with pytest.raises(AttributeError):
-            torch.ops.cudagraph_fx_test.identity.pt_garbage
+            torch.ops.cudagraph_fx_test.identity.t_00000000
+        schema = "(Tensor a, Tensor b, Tensor c, float eps, bool x, bool y) -> ()"
+        name = make_overload_name("ns::op", schema, overload._in_spec, None)
+        assert name.startswith("t3fbb_")
 
     @requires_gpus(1)
     def test_dataclass_output_is_flattened_and_reconstructed(self) -> None:
@@ -444,7 +444,8 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0):
         # stream 0
         dataclass_output = torch.ops.cudagraph_fx_test.dataclass_output(arg_0);  arg_0 = None
-        getitem = dataclass_output[0];  dataclass_output = None
+        dataclass_output_leaves = torch.utils._pytree.tree_leaves(dataclass_output);  dataclass_output = None
+        getitem = dataclass_output_leaves[0];  dataclass_output_leaves = None
         return (getitem,)""",
         )
 
@@ -574,10 +575,12 @@ class GraphModule(torch.nn.Module):
             """\
 class GraphModule(torch.nn.Module):
     def forward(self, arg_0, arg_1, arg_2):
+        box = Box(tensor = arg_0)
         # stream 0
-        structured = torch.ops.cudagraph_fx_test.structured(arg_0, (arg_1, arg_2), box = Box(tensor=arg_0), scale = 2.0);  arg_0 = arg_1 = arg_2 = None
-        getitem = structured[0]
-        getitem_1 = structured[1];  structured = None
+        structured = torch.ops.cudagraph_fx_test.structured(arg_0, (arg_1, arg_2), box = box, scale = 2.0);  arg_0 = arg_1 = arg_2 = box = None
+        structured_leaves = torch.utils._pytree.tree_leaves(structured);  structured = None
+        getitem = structured_leaves[0]
+        getitem_1 = structured_leaves[1];  structured_leaves = None
         # stream 0
         add_tensor = torch.ops.aten.add.Tensor(getitem, getitem_1);  getitem = getitem_1 = None
         return (add_tensor,)""",
@@ -614,8 +617,9 @@ class GraphModule(torch.nn.Module):
             """\
 class GraphModule(torch.nn.Module):
     def forward(self, arg_0, arg_1, arg_2, arg_3, arg_4):
+        box = Box(tensor = arg_4);  arg_4 = None
         # stream 0
-        path_mutator = torch.ops.cudagraph_fx_test.path_mutator({'buf': arg_0, 'other': arg_1}, [arg_2, arg_3], Box(tensor=arg_4));  arg_0 = arg_1 = arg_2 = arg_3 = None
+        path_mutator = torch.ops.cudagraph_fx_test.path_mutator({'buf': arg_0, 'other': arg_1}, [arg_2, arg_3], box);  arg_0 = arg_1 = arg_2 = arg_3 = box = None
         getitem = path_mutator[0]
         getitem_1 = path_mutator[1]
         getitem_2 = path_mutator[2];  path_mutator = None
@@ -662,8 +666,7 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0):
         # stream 0
         unknown_mutator = torch.ops.cudagraph_fx_test.unknown_mutator(arg_0);  arg_0 = None
-        getitem = unknown_mutator[0];  unknown_mutator = None
-        return (getitem,)""",
+        return (unknown_mutator,)""",
         )
         replay_tensor = state["buf"].clone()
         eager_tensor = state["buf"].clone()
@@ -705,8 +708,7 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0):
         # stream 0
         optional = torch.ops.cudagraph_fx_test.optional(arg_0, None);  arg_0 = None
-        getitem = optional[0];  optional = None
-        return (getitem,)""",
+        return (optional,)""",
         )
         self.assertExpectedInline(
             list_trace.print_readable(print_output=False),
@@ -715,8 +717,7 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0, arg_1):
         # stream 0
         optional = torch.ops.cudagraph_fx_test.optional(arg_0, [arg_1]);  arg_0 = arg_1 = None
-        getitem = optional[0];  optional = None
-        return (getitem,)""",
+        return (optional,)""",
         )
         torch.testing.assert_close(none_trace.replay(x), none_fn(x), rtol=0, atol=0)
         torch.testing.assert_close(
@@ -909,11 +910,10 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0):
         # stream 0
         outer = torch.ops.cudagraph_fx_test.outer(arg_0)
-        getitem = outer[0];  outer = None
         # stream 0
         cos_default = torch.ops.aten.cos.default(arg_0);  arg_0 = None
         # stream 0
-        add_tensor = torch.ops.aten.add.Tensor(getitem, cos_default);  getitem = cos_default = None
+        add_tensor = torch.ops.aten.add.Tensor(outer, cos_default);  outer = cos_default = None
         return (add_tensor,)""",
         )
         (actual,) = trace.replay(tensor)
@@ -977,8 +977,7 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0, arg_1, arg_2, arg_3, arg_4, arg_5, arg_6, arg_7, arg_8, arg_9, arg_10, arg_11, arg_12, arg_13, arg_14, arg_15, arg_16, arg_17, arg_18, arg_19, arg_20, arg_21, arg_22, arg_23, arg_24, arg_25, arg_26, arg_27, arg_28, arg_29, arg_30, arg_31, arg_32, arg_33, arg_34, arg_35, arg_36, arg_37, arg_38, arg_39, arg_40, arg_41, arg_42, arg_43, arg_44, arg_45, arg_46, arg_47, arg_48, arg_49, arg_50, arg_51, arg_52, arg_53, arg_54, arg_55, arg_56, arg_57, arg_58, arg_59, arg_60, arg_61, arg_62, arg_63, arg_64, arg_65, arg_66, arg_67, arg_68, arg_69):
         # stream 0
         many_inputs = torch.ops.cudagraph_fx_test.many_inputs([arg_0, arg_1, arg_2, arg_3, arg_4, arg_5, arg_6, arg_7, arg_8, arg_9, arg_10, arg_11, arg_12, arg_13, arg_14, arg_15, arg_16, arg_17, arg_18, arg_19, arg_20, arg_21, arg_22, arg_23, arg_24, arg_25, arg_26, arg_27, arg_28, arg_29, arg_30, arg_31, arg_32, arg_33, arg_34, arg_35, arg_36, arg_37, arg_38, arg_39, arg_40, arg_41, arg_42, arg_43, arg_44, arg_45, arg_46, arg_47, arg_48, arg_49, arg_50, arg_51, arg_52, arg_53, arg_54, arg_55, arg_56, arg_57, arg_58, arg_59, arg_60, arg_61, arg_62, arg_63, arg_64, arg_65, arg_66, arg_67, arg_68, arg_69]);  arg_0 = arg_1 = arg_2 = arg_3 = arg_4 = arg_5 = arg_6 = arg_7 = arg_8 = arg_9 = arg_10 = arg_11 = arg_12 = arg_13 = arg_14 = arg_15 = arg_16 = arg_17 = arg_18 = arg_19 = arg_20 = arg_21 = arg_22 = arg_23 = arg_24 = arg_25 = arg_26 = arg_27 = arg_28 = arg_29 = arg_30 = arg_31 = arg_32 = arg_33 = arg_34 = arg_35 = arg_36 = arg_37 = arg_38 = arg_39 = arg_40 = arg_41 = arg_42 = arg_43 = arg_44 = arg_45 = arg_46 = arg_47 = arg_48 = arg_49 = arg_50 = arg_51 = arg_52 = arg_53 = arg_54 = arg_55 = arg_56 = arg_57 = arg_58 = arg_59 = arg_60 = arg_61 = arg_62 = arg_63 = arg_64 = arg_65 = arg_66 = arg_67 = arg_68 = arg_69 = None
-        getitem = many_inputs[0];  many_inputs = None
-        return (getitem,)""",
+        return (many_inputs,)""",
         )
         torch.testing.assert_close(
             trace.replay(inputs), many_inputs(inputs), rtol=0, atol=0
@@ -998,8 +997,7 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0, arg_1):
         # stream 0
         display = torch.ops.cudagraph_fx_test.display([arg_0, arg_1]);  arg_0 = arg_1 = None
-        getitem = display[0];  display = None
-        return (getitem,)"""
+        return (display,)"""
         self.assertExpectedInline(
             trace.print_readable(print_output=False), expected_graph
         )
@@ -1007,6 +1005,22 @@ class GraphModule(torch.nn.Module):
         torch.testing.assert_close(
             trace.replay([x, y]), display([x, y]), rtol=0, atol=0
         )
+
+    @requires_gpus(1)
+    def test_generated_code_keeps_dataclass_fields_alive(self) -> None:
+        @custom_op("cudagraph_fx_test::boxed")
+        def boxed(scale: torch.Tensor, *, box: Box) -> torch.Tensor:
+            return box.tensor * scale
+
+        def fn(x: torch.Tensor) -> torch.Tensor:
+            y = x + 1
+            # y's last use outside the dataclass comes before the call.
+            return boxed(y * 2, box=Box(y))
+
+        x = torch.randn(3, device="cuda")
+        trace = make_cudagraph_fx(fn)(x)
+        (generated,) = trace.graph_module(x)
+        torch.testing.assert_close(generated, fn(x), rtol=0, atol=0)
 
     @requires_gpus(1)
     @pytest.mark.skipif(
@@ -1033,8 +1047,7 @@ class GraphModule(torch.nn.Module):
     def forward(self, arg_0):
         # stream 0
         raw_kernel = torch.ops.cudagraph_fx_test.raw_kernel(arg_0);  arg_0 = None
-        getitem = raw_kernel[0];  raw_kernel = None
-        return (getitem,)""",
+        return (raw_kernel,)""",
         )
         replay_tensor = tensor.clone()
         eager_tensor = tensor.clone()
