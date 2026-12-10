@@ -11,6 +11,7 @@ import re
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 from unittest.mock import patch
 
 import expecttest
@@ -20,6 +21,8 @@ import torch.fx as fx
 from torch._higher_order_ops.flex_attention import flex_attention
 from torch._higher_order_ops.invoke_subgraph import invoke_subgraph
 from torch_cudagraph_fx import (
+    cgfx_compile,
+    CompiledFunction,
     custom_op,
     fused_op,
     IndexedGraph,
@@ -34,8 +37,9 @@ from torch_cudagraph_fx._metadata import (
     node_autograd_meta,
     node_fx_id,
     node_metadata,
+    node_stream,
 )
-from torch_cudagraph_fx._schedule import is_barrier, is_fusable
+from torch_cudagraph_fx._schedule import _wait_with_inputs, is_barrier, is_fusable
 from utils import requires_gpus
 
 
@@ -96,7 +100,413 @@ def _index(graph: fx.Graph) -> IndexedGraph:
     return IndexedGraph(fx.GraphModule({}, graph))
 
 
+def _trace_alias_and_overwrite() -> IndexedGraph:
+    def step(x):
+        view = torch.ops.aten.alias.default(x)
+        sine = view.sin()
+        cosine = x.cos()
+        x.zero_()
+        return sine, cosine
+
+    return make_cudagraph_fx(step)(torch.randn(8, device="cuda")).indexed_graph
+
+
 class TestCudaGraphFxSchedule(expecttest.TestCase):
+    @requires_gpus(1)
+    def test_move_order_and_hazards(self) -> None:
+        ig = _trace_alias_and_overwrite()
+        plan = SchedulePlan(ig)
+        plan.move(ig.fwd.sin, before=ig.fwd.alias)
+        with self.assertRaisesRegex(
+            ValueError, "across fwd.alias: the consumer needs its producer"
+        ):
+            plan.apply()
+        plan = SchedulePlan(ig)
+        plan.move(ig.fwd.sin, after=ig.fwd.zero_)
+        with self.assertRaisesRegex(
+            ValueError, "across fwd.zero_: the operators access the same storage"
+        ):
+            plan.apply()
+
+        plan = SchedulePlan(ig)
+        plan.move(ig.fwd.cos, before=ig.fwd.sin)
+        self.assertExpectedInline(
+            str([n.name for n in plan.apply().graph_module.graph.nodes]),
+            "['arg_0', 'alias_default', 'cos_default', 'sin_default', 'zero__default', 'output']",
+        )
+        plan.move(ig.fwd.cos, after=ig.fwd.sin)
+        self.assertExpectedInline(
+            str([n.name for n in plan.apply().graph_module.graph.nodes]),
+            "['arg_0', 'alias_default', 'sin_default', 'cos_default', 'zero__default', 'output']",
+        )
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            plan.move(ig.fwd.sin, before=ig.fwd.alias, after=ig.fwd.cos)
+
+    @requires_gpus(1)
+    def test_stream_waits_before_aliased_overwrite(self) -> None:
+        ig = _trace_alias_and_overwrite()
+        plan = SchedulePlan(ig)
+        branch = plan.assign_stream(ig.fwd.sin, stream="stats")
+        plan.join(branch, before=ig.fwd.zero_)
+        scheduled = plan.apply()
+        self.assertExpectedInline(
+            "\n".join(
+                f"{n.name} {node_stream(n)}"
+                for n in scheduled.graph_module.graph.nodes
+                if n.op == "call_function"
+            ),
+            """\
+alias_default 0
+new_event_default 0
+record_event_default 0
+wait_event_default 1
+sin_default 1
+new_event_default_1 1
+record_event_default_1 1
+cos_default 0
+_wait_with_inputs 0
+zero__default 0""",
+        )
+        assert node_stream(ig.resolve(ig.fwd.sin)[0].node) == 0
+        plan.fuse("both", [ig.fwd.sin, ig.fwd.cos])
+        with self.assertRaisesRegex(ValueError, "conflicting stream assignments"):
+            plan.apply()
+
+    @requires_gpus(1)
+    def test_explicit_branch_overlaps_mm_and_joins_before_add(self) -> None:
+        def step(x, weight):
+            product = torch.mm(x, weight)
+            sine = x.sin()
+            return sine + product
+
+        def schedule(plan):
+            fwd = plan.indexed_graph.fwd
+            plan.move(fwd.sin, before=fwd.mm)
+            branch = plan.assign_stream(fwd.sin, stream="stats")
+            plan.join(branch, before=fwd.add)
+
+        compiled = cast(
+            "CompiledFunction[[torch.Tensor, torch.Tensor], torch.Tensor]",
+            cgfx_compile(step, schedule=schedule),
+        )
+        weight = torch.randn(32, 32, device="cuda")
+        for _ in range(3):
+            x = torch.randn_like(weight)
+            torch.testing.assert_close(
+                compiled(x, weight), step(x, weight), rtol=0, atol=0
+            )
+        self.assertExpectedInline(
+            "\n".join(
+                f"{n.name} {node_stream(n)}"
+                for n in compiled.graph_module.graph.nodes
+                if n.op == "call_function"
+            ),
+            """\
+new_event_default 0
+record_event_default 0
+wait_event_default 1
+sin_default 1
+new_event_default_1 1
+record_event_default_1 1
+mm_default 0
+_wait_with_inputs 0
+add_tensor 0""",
+        )
+
+    @requires_gpus(1)
+    def test_join_rejects_a_late_alias_write(self) -> None:
+        ig = _trace_alias_and_overwrite()
+        plan = SchedulePlan(ig)
+        branch = plan.assign_stream(ig.fwd.sin, stream="stats")
+        plan.join(branch)
+        with self.assertRaisesRegex(ValueError, "must be before fwd.zero_: .*storage"):
+            plan.apply()
+
+    @requires_gpus(1)
+    def test_join_rejects_a_read_of_storage_written_through_a_view(self) -> None:
+        def step(x):
+            torch.ops.aten.alias.default(x).zero_()
+            return x.cos()
+
+        ig = make_cudagraph_fx(step)(torch.randn(8, device="cuda")).indexed_graph
+        plan = SchedulePlan(ig)
+        branch = plan.assign_stream(ig.fwd.zero_, stream="side")
+        plan.join(branch)
+        with self.assertRaisesRegex(ValueError, "must be before fwd.cos: .*storage"):
+            plan.apply()
+
+    def test_branch_must_be_contiguous_and_joined_once(self) -> None:
+        graph = fx.Graph()
+        x = graph.placeholder("x")
+        sine = graph.call_function(torch.ops.aten.sin.default, (x,))
+        cosine = graph.call_function(torch.ops.aten.cos.default, (x,))
+        neg = graph.call_function(torch.ops.aten.neg.default, (sine,))
+        graph.output((cosine, neg))
+        ig = _index(graph)
+        fwd = ig.fwd
+
+        plan = SchedulePlan(ig)
+        branch = plan.assign_stream([fwd.sin, fwd.neg], stream="stats")
+        plan.join(branch)
+        with self.assertRaisesRegex(ValueError, "must be contiguous"):
+            plan.apply()
+
+        plan = SchedulePlan(ig)
+        branch = plan.assign_stream(fwd.sin, stream="stats")
+        with self.assertRaisesRegex(ValueError, "needs an explicit join"):
+            plan.apply()
+        with self.assertRaisesRegex(ValueError, "not recorded by this plan"):
+            SchedulePlan(ig).join(branch)
+        plan.join(branch, before=fwd.neg)
+        plan.join(branch, before=fwd.neg)
+        with self.assertRaisesRegex(ValueError, "joined more than once"):
+            plan.apply()
+
+        plan = SchedulePlan(ig)
+        branch = plan.assign_stream(fwd.neg, stream="stats")
+        plan.join(branch, before=fwd.cos)
+        with self.assertRaisesRegex(ValueError, "must follow the entire block"):
+            plan.apply()
+
+        plan = SchedulePlan(ig)
+        branch = plan.assign_stream([fwd.sin, fwd.cos], stream="stats")
+        plan.join(branch)
+        with self.assertRaisesRegex(ValueError, "must be before fwd.neg: .*consumes"):
+            plan.apply()
+
+    def test_join_is_validated_after_later_moves(self) -> None:
+        graph = fx.Graph()
+        x = graph.placeholder("x")
+        sine = graph.call_function(torch.ops.aten.sin.default, (x,))
+        cosine = graph.call_function(torch.ops.aten.cos.default, (x,))
+        neg = graph.call_function(torch.ops.aten.neg.default, (sine,))
+        graph.output((neg, cosine))
+        ig = _index(graph)
+        plan = SchedulePlan(ig)
+        branch = plan.assign_stream(ig.fwd.sin, stream="stats")
+        plan.join(branch, before=ig.fwd.cos)
+        scheduled = plan.apply()
+        (cosine,) = scheduled.resolve(scheduled.fwd.cos)
+        assert cosine.node.prev.target is _wait_with_inputs
+        plan.move(ig.fwd.cos, after=ig.fwd.neg)
+        with self.assertRaisesRegex(ValueError, "must be before fwd.neg: .*consumes"):
+            plan.apply()
+
+    def test_join_tracks_fused_anchor_and_contiguous_block(self) -> None:
+        graph = fx.Graph()
+        x = graph.placeholder("x")
+        sine = graph.call_function(torch.ops.aten.sin.default, (x,))
+        neg = graph.call_function(torch.ops.aten.neg.default, (sine,))
+        cosine = graph.call_function(torch.ops.aten.cos.default, (x,))
+        total = graph.call_function(torch.ops.aten.add.Tensor, (neg, cosine))
+        tail = graph.call_function(torch.ops.aten.abs.default, (total,))
+        graph.output(tail)
+        ig = _index(graph)
+        plan = SchedulePlan(ig)
+        branch = plan.assign_stream([ig.fwd.sin, ig.fwd.neg], stream="stats")
+        plan.join(branch, before=ig.fwd.add)
+        plan.fuse("consumer", [ig.fwd.add, ig.fwd.abs])
+        for _ in range(2):
+            scheduled = plan.apply().graph_module
+            self.assertExpectedInline(
+                "\n".join(
+                    f"{n.name} {node_stream(n)}"
+                    for n in scheduled.graph.nodes
+                    if n.op == "call_function"
+                ),
+                """\
+new_event_default 0
+record_event_default 0
+wait_event_default 1
+sin_default 1
+neg_default 1
+new_event_default_1 1
+record_event_default_1 1
+cos_default 0
+_wait_with_inputs 0
+fused_op 0
+getitem 0""",
+            )
+        assert node_stream(sine) == node_stream(neg) == 0
+
+    def test_two_branches_join_the_same_anchor(self) -> None:
+        graph = fx.Graph()
+        x = graph.placeholder("x")
+        sine = graph.call_function(torch.ops.aten.sin.default, (x,))
+        cosine = graph.call_function(torch.ops.aten.cos.default, (x,))
+        total = graph.call_function(torch.ops.aten.add.Tensor, (sine, cosine))
+        graph.output(total)
+        ig = _index(graph)
+        for second_stream, expected_stream in (("left", 1), ("right", 2)):
+            with self.subTest(second_stream=second_stream):
+                plan = SchedulePlan(ig)
+                first = plan.assign_stream(ig.fwd.sin, stream="left")
+                second = plan.assign_stream(ig.fwd.cos, stream=second_stream)
+                plan.join(second, before=ig.fwd.add)
+                plan.join(first, before=ig.fwd.add)
+                nodes = list(plan.apply().graph_module.graph.nodes)
+                add = next(n for n in nodes if n.target is torch.ops.aten.add.Tensor)
+                waits = [add.prev.prev, add.prev]
+                done_streams = []
+                for wait in waits:
+                    assert wait.target is _wait_with_inputs and node_stream(wait) == 0
+                    done = wait.args[0]
+                    assert isinstance(done, fx.Node)
+                    done_streams.append(node_stream(done))
+                assert done_streams == [expected_stream, 1]
+                assert waits[0].args[0] is not waits[1].args[0]
+                assert (
+                    len(
+                        [
+                            n
+                            for n in nodes
+                            if n.target
+                            is torch.ops.torch_cudagraph_fx.new_event.default
+                        ]
+                    )
+                    == 4
+                )
+
+        plan = SchedulePlan(ig)
+        first = plan.assign_stream(ig.fwd.sin, stream="left")
+        second = plan.assign_stream(ig.fwd.cos, stream="right")
+        plan.join(first, before=ig.fwd.cos)
+        plan.join(second, before=ig.fwd.add)
+        with self.assertRaisesRegex(ValueError, "anchor on the original stream"):
+            plan.apply()
+
+    def test_stream_assignment_and_fusion_follow_declaration_order(self) -> None:
+        graph = fx.Graph()
+        x = graph.placeholder("x")
+        sine = graph.call_function(torch.ops.aten.sin.default, (x,))
+        cosine = graph.call_function(torch.ops.aten.cos.default, (x,))
+        graph.output((sine, cosine))
+        ig = _index(graph)
+        ops = [ig.fwd.sin, ig.fwd.cos]
+
+        plan = SchedulePlan(ig)
+        plan.assign_stream(ig.fwd.sin, stream="side")
+        plan.fuse("pair", ops)
+        plan.assign_stream(ig.fwd.cos, stream="side")
+        with self.assertRaisesRegex(ValueError, "conflicting stream assignments"):
+            plan.apply()
+
+        plan = SchedulePlan(ig)
+        branch = plan.assign_stream(ops, stream="side")
+        plan.join(branch)
+        plan.fuse("pair", ops)
+        assert node_stream(_regions(plan.apply().graph_module)["pair_0"]) == 1
+
+        plan = SchedulePlan(ig)
+        plan.fuse("pair", ops)
+        branch = plan.assign_stream(ops, stream="side")
+        plan.join(branch)
+        for _ in range(2):
+            assert node_stream(_regions(plan.apply().graph_module)["pair_0"]) == 1
+        assert node_stream(sine) == node_stream(cosine) == 0
+
+        plan = SchedulePlan(ig)
+        plan.fuse("pair", ops)
+        plan.assign_stream(ig.fwd.sin, stream="side")
+        with self.assertRaisesRegex(ValueError, "assign pair_0 as a unit"):
+            plan.apply()
+
+        plan = SchedulePlan(ig)
+        region = plan.fuse("sine", [ig.fwd.sin])
+        plan.assign_stream(region, stream="side")
+        plan.move(region, after=ig.fwd.cos)
+        with self.assertRaisesRegex(ValueError, "same stream and graph"):
+            plan.apply()
+
+    def test_fusion_handle_belongs_to_the_recording_plan(self) -> None:
+        graph = fx.Graph()
+        x = graph.placeholder("x")
+        sine = graph.call_function(torch.ops.aten.sin.default, (x,))
+        graph.output(sine)
+        ig = _index(graph)
+        first = SchedulePlan(ig)
+        other = SchedulePlan(ig)
+        region = first.fuse("sine", [ig.fwd.sin])
+        other.fuse("sine", [ig.fwd.sin])
+
+        with self.assertRaisesRegex(
+            ValueError, "sine_0.*was not recorded by this plan"
+        ):
+            other.assign_stream(region, stream="side")
+        with self.assertRaisesRegex(
+            ValueError, "sine_0.*was not recorded by this plan"
+        ):
+            other.move(ig.fwd.sin, before=region)
+
+    def test_move_preserves_rng_order_and_event_boundaries(self) -> None:
+        graph = fx.Graph()
+        x = graph.placeholder("x")
+        random = torch.ops.aten.rand_like.default
+        first = graph.call_function(random, (x,))
+        second = graph.call_function(random, (x,))
+        event = graph.call_function(torch.ops.torch_cudagraph_fx.new_event.default)
+        graph.call_function(torch.ops.torch_cudagraph_fx.record_event.default, (event,))
+        cosine = graph.call_function(torch.ops.aten.cos.default, (x,))
+        graph.output((first, second, cosine))
+        ig = _index(graph)
+        plan = SchedulePlan(ig)
+        plan.move(ig.fwd.rand_like[1], before=ig.fwd.rand_like[0])
+        with self.assertRaisesRegex(
+            ValueError, "both operators advance the same RNG state"
+        ):
+            plan.apply()
+        plan = SchedulePlan(ig)
+        plan.move(ig.fwd.cos, after=ig.fwd.new_event)
+        with self.assertRaisesRegex(
+            ValueError, "across fwd.record_event: the event orders work on its stream"
+        ):
+            plan.apply()
+
+    def test_assign_stream_reports_first_invalid_target(self) -> None:
+        graph = fx.Graph()
+        event = graph.call_function(torch.ops.torch_cudagraph_fx.new_event.default)
+        graph.call_function(torch.ops.torch_cudagraph_fx.record_event.default, (event,))
+        graph.output(())
+        ig = _index(graph)
+        for first, second in (
+            ("new_event", "record_event"),
+            ("record_event", "new_event"),
+        ):
+            with self.subTest(first=first):
+                plan = SchedulePlan(ig)
+                plan.assign_stream([ig.fwd[first], ig.fwd[second]], stream="side")
+                with self.assertRaisesRegex(ValueError, rf"cannot place fwd\.{first}:"):
+                    plan.apply()
+
+    @requires_gpus(1)
+    def test_move_and_assign_a_fused_call(self) -> None:
+        def step(x):
+            first = x.sin()
+            independent = x.cos()
+            stats = first.square()
+            return independent + stats + first
+
+        def schedule(plan):
+            fwd = plan.indexed_graph.fwd
+            stats = plan.fuse("stats", [fwd.sin, fwd.pow])
+            plan.move(stats, before=fwd.cos)
+            branch = plan.assign_stream(stats, stream="stats")
+            plan.join(branch, before=fwd.add[0])
+
+        compiled = cast(
+            "CompiledFunction[[torch.Tensor], torch.Tensor]",
+            cgfx_compile(step, schedule=schedule),
+        )
+        for _ in range(3):
+            x = torch.randn(8192, device="cuda")
+            torch.testing.assert_close(compiled(x), step(x), rtol=0, atol=0)
+        call = _regions(compiled.graph_module)["stats_0"]
+        assert node_stream(call) == 1
+        (cosine,) = compiled.graph_module.graph.find_nodes(
+            op="call_function", target=torch.ops.aten.cos.default
+        )
+        assert call < cosine
+
     @requires_gpus(1)
     def test_fuse_layers_and_replay_identically(self) -> None:
         trace, x = _trace()

@@ -178,7 +178,7 @@ directly under their phase: `ig.bwd.add[0]`, `ig.bwd.add[1]`, and so on.
 
 ### Schedule plans
 
-A `SchedulePlan` records fusions against the index. Each `fuse(name, targets)`
+A `SchedulePlan` records edits against the index. Each `fuse(name, targets)`
 call defines one region from `Op`, `OpGroup` or `Scope` handles; `apply()`
 returns a transformed copy of the index whose `graph_module` runs each region as
 `fused_op(name, region, *args)`, where `region` is the submodule holding its
@@ -206,6 +206,47 @@ raises. A region cannot contain or cross a barrier, an operator whose effect is
 not visible in its inputs, outputs and schema: events, eager `c10d` collectives
 and higher-order operators other than `flex_attention`. Literal arguments become
 trailing call arguments, so regions that differ only in constants share code.
+
+`plan.move(target, before=anchor)` or `plan.move(target, after=anchor)` changes
+the launch position of one operator on its assigned or traced stream. Each handle must
+resolve to one operator. Moving across a data dependency, a conflicting storage
+access, another stream, an event or a collective raises an error.
+For a functional all-gather, all-reduce or reduce-scatter with an explicit
+wait on its output or a view of it, the launch and wait can each move across independent compute.
+Collectives keep their launch order. Eager collectives with an invisible wait
+remain barriers.
+
+A schedule declares its overlap window with a branch and a join:
+
+```python
+def schedule(plan):
+    fwd = plan.indexed_graph.fwd
+    plan.move(fwd.sin, before=fwd.mm)
+    branch = plan.assign_stream(fwd.sin, stream="stats")
+    plan.join(branch, before=fwd.add)
+```
+
+Here the source stream records a ready event just before `sin`. The stats
+stream waits on it, runs `sin`, and records a done event. The source can run
+`mm` concurrently and waits on done immediately before `add`.
+
+`assign_stream` accepts an operator, a fused-call handle, a group, a scope,
+or a sequence of handles. The selection must form one contiguous block in the
+final graph on one original stream. Each assignment returns a distinct branch;
+equal stream names share a CUDA stream. Join each branch exactly once.
+`join(branch)` explicitly rejoins at graph exit.
+
+`apply()` executes the schedule edits in declaration order on a fresh graph
+copy. A later move or fusion can change the final block or anchor: a fused call
+inherits a branch shared by all its compute operators, and a join before an
+operator absorbed by a fusion waits before the fused call. The plan validates
+the final order before inserting any events. The join must follow the block on
+its original stream and precede the first consumer, conflicting storage
+access (including a write through an alias), or ordering barrier.
+
+`fuse()` returns a handle for placing a whole fused call. Moves respect earlier
+stream assignments. Replay retains the block inputs until the join and calls
+`record_stream(original_stream)` on escaping CUDA outputs for allocator safety.
 
 ### Kernel caches
 

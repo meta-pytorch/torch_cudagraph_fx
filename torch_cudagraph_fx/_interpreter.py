@@ -14,7 +14,7 @@ from typing import Any
 import torch
 import torch.fx as fx
 from torch._opaque_base import OpaqueBase
-from torch.utils._pytree import tree_flatten, tree_unflatten, TreeSpec
+from torch.utils._pytree import tree_flatten, tree_leaves, tree_unflatten, TreeSpec
 from torch_cudagraph_fx._cudagraph_annotations import mark_kernels
 from torch_cudagraph_fx._metadata import (
     CUDAGRAPH_FX_METADATA_KEY,
@@ -143,13 +143,24 @@ class CudaGraphFxInterpreter(fx.Interpreter):
         if n.op != "call_function":
             return super().run_node(n)
         stream = self._stream_for(node_stream(n) or 0)
+        source = node_metadata(n).get("original_stream")
+        original_stream = None
+        if isinstance(source, int):
+            original_stream = self._stream_for(source) or torch.cuda.current_stream()
         annotation = {FX_NODE_ANNOTATION_KEY: True}
         if isinstance(node_id := node_metadata(n).get(FX_NODE_ID_KEY), int):
             annotation[FX_NODE_ID_KEY] = node_id
         with torch.cuda.stream(stream), mark_kernels(annotation):
             with self._set_current_node(n):
                 args, kwargs = self.fetch_args_kwargs_from_env(n)
-                return getattr(self, n.op)(n.target, args, kwargs)
+                result = getattr(self, n.op)(n.target, args, kwargs)
+                if original_stream is not None:
+                    # Consumers may still be queued on the original stream when the
+                    # last reference drops. Delay allocator reuse on the side stream.
+                    for value in tree_leaves(result):
+                        if isinstance(value, torch.Tensor) and value.is_cuda:
+                            value.record_stream(original_stream)
+                return result
 
     def run_fn(self, *args: Any, **kwargs: Any) -> Any:
         flat, in_spec = tree_flatten((args, kwargs))
