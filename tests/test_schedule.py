@@ -24,7 +24,7 @@ from torch_cudagraph_fx import (
     cgfx_compile,
     CompiledFunction,
     custom_op,
-    fused_op,
+    delegate_op,
     IndexedGraph,
     make_cudagraph_fx,
     SchedulePlan,
@@ -39,7 +39,7 @@ from torch_cudagraph_fx._metadata import (
     node_metadata,
     node_stream,
 )
-from torch_cudagraph_fx._schedule import _wait_with_inputs, is_barrier, is_fusable
+from torch_cudagraph_fx._schedule import _wait_with_inputs, is_barrier, is_delegable
 from utils import requires_gpus
 
 
@@ -86,7 +86,7 @@ def _trace() -> tuple:
 
 
 def _regions(gm: fx.GraphModule) -> dict[str, fx.Node]:
-    return {n.args[0]: n for n in gm.graph.nodes if n.target is fused_op}
+    return {n.args[0]: n for n in gm.graph.nodes if n.target is delegate_op}
 
 
 def _index(graph: fx.Graph) -> IndexedGraph:
@@ -168,7 +168,7 @@ _wait_with_inputs 0
 zero__default 0""",
         )
         assert node_stream(ig.resolve(ig.fwd.sin)[0].node) == 0
-        plan.fuse("both", [ig.fwd.sin, ig.fwd.cos])
+        plan.delegate("both", [ig.fwd.sin, ig.fwd.cos])
         with self.assertRaisesRegex(ValueError, "conflicting stream assignments"):
             plan.apply()
 
@@ -292,7 +292,7 @@ add_tensor 0""",
         with self.assertRaisesRegex(ValueError, "must be before fwd.neg: .*consumes"):
             plan.apply()
 
-    def test_join_tracks_fused_anchor_and_contiguous_block(self) -> None:
+    def test_join_tracks_delegate_anchor_and_contiguous_block(self) -> None:
         graph = fx.Graph()
         x = graph.placeholder("x")
         sine = graph.call_function(torch.ops.aten.sin.default, (x,))
@@ -305,7 +305,7 @@ add_tensor 0""",
         plan = SchedulePlan(ig)
         branch = plan.assign_stream([ig.fwd.sin, ig.fwd.neg], stream="stats")
         plan.join(branch, before=ig.fwd.add)
-        plan.fuse("consumer", [ig.fwd.add, ig.fwd.abs])
+        plan.delegate("consumer", [ig.fwd.add, ig.fwd.abs])
         for _ in range(2):
             scheduled = plan.apply().graph_module
             self.assertExpectedInline(
@@ -324,7 +324,7 @@ new_event_default_1 1
 record_event_default_1 1
 cos_default 0
 _wait_with_inputs 0
-fused_op 0
+delegate_op 0
 getitem 0""",
             )
         assert node_stream(sine) == node_stream(neg) == 0
@@ -375,7 +375,7 @@ getitem 0""",
         with self.assertRaisesRegex(ValueError, "anchor on the original stream"):
             plan.apply()
 
-    def test_stream_assignment_and_fusion_follow_declaration_order(self) -> None:
+    def test_stream_assignment_and_delegation_follow_declaration_order(self) -> None:
         graph = fx.Graph()
         x = graph.placeholder("x")
         sine = graph.call_function(torch.ops.aten.sin.default, (x,))
@@ -386,7 +386,7 @@ getitem 0""",
 
         plan = SchedulePlan(ig)
         plan.assign_stream(ig.fwd.sin, stream="side")
-        plan.fuse("pair", ops)
+        plan.delegate("pair", ops)
         plan.assign_stream(ig.fwd.cos, stream="side")
         with self.assertRaisesRegex(ValueError, "conflicting stream assignments"):
             plan.apply()
@@ -394,11 +394,11 @@ getitem 0""",
         plan = SchedulePlan(ig)
         branch = plan.assign_stream(ops, stream="side")
         plan.join(branch)
-        plan.fuse("pair", ops)
+        plan.delegate("pair", ops)
         assert node_stream(_regions(plan.apply().graph_module)["pair_0"]) == 1
 
         plan = SchedulePlan(ig)
-        plan.fuse("pair", ops)
+        plan.delegate("pair", ops)
         branch = plan.assign_stream(ops, stream="side")
         plan.join(branch)
         for _ in range(2):
@@ -406,19 +406,19 @@ getitem 0""",
         assert node_stream(sine) == node_stream(cosine) == 0
 
         plan = SchedulePlan(ig)
-        plan.fuse("pair", ops)
+        plan.delegate("pair", ops)
         plan.assign_stream(ig.fwd.sin, stream="side")
         with self.assertRaisesRegex(ValueError, "assign pair_0 as a unit"):
             plan.apply()
 
         plan = SchedulePlan(ig)
-        region = plan.fuse("sine", [ig.fwd.sin])
+        region = plan.delegate("sine", [ig.fwd.sin])
         plan.assign_stream(region, stream="side")
         plan.move(region, after=ig.fwd.cos)
         with self.assertRaisesRegex(ValueError, "same stream and graph"):
             plan.apply()
 
-    def test_fusion_handle_belongs_to_the_recording_plan(self) -> None:
+    def test_delegate_handle_belongs_to_the_recording_plan(self) -> None:
         graph = fx.Graph()
         x = graph.placeholder("x")
         sine = graph.call_function(torch.ops.aten.sin.default, (x,))
@@ -426,8 +426,8 @@ getitem 0""",
         ig = _index(graph)
         first = SchedulePlan(ig)
         other = SchedulePlan(ig)
-        region = first.fuse("sine", [ig.fwd.sin])
-        other.fuse("sine", [ig.fwd.sin])
+        region = first.delegate("sine", [ig.fwd.sin])
+        other.delegate("sine", [ig.fwd.sin])
 
         with self.assertRaisesRegex(
             ValueError, "sine_0.*was not recorded by this plan"
@@ -479,7 +479,7 @@ getitem 0""",
                     plan.apply()
 
     @requires_gpus(1)
-    def test_move_and_assign_a_fused_call(self) -> None:
+    def test_move_and_assign_a_delegate_call(self) -> None:
         def step(x):
             first = x.sin()
             independent = x.cos()
@@ -488,7 +488,7 @@ getitem 0""",
 
         def schedule(plan):
             fwd = plan.indexed_graph.fwd
-            stats = plan.fuse("stats", [fwd.sin, fwd.pow])
+            stats = plan.delegate("stats", [fwd.sin, fwd.pow])
             plan.move(stats, before=fwd.cos)
             branch = plan.assign_stream(stats, stream="stats")
             plan.join(branch, before=fwd.add[0])
@@ -508,13 +508,13 @@ getitem 0""",
         assert call < cosine
 
     @requires_gpus(1)
-    def test_fuse_layers_and_replay_identically(self) -> None:
+    def test_delegate_layers_and_replay_identically(self) -> None:
         trace, x = _trace()
         ig = trace.indexed_graph
         plan = SchedulePlan(ig)
         for i in ig.fwd.layers:
             for name, phase in (("fwd", ig.fwd), ("bwd", ig.bwd)):
-                plan.fuse(f"{name}_layer", [phase.layers[i]])
+                plan.delegate(f"{name}_layer", [phase.layers[i]])
         scheduled = plan.apply()
         gm = scheduled.graph_module
 
@@ -523,10 +523,12 @@ getitem 0""",
             str(sorted(regions)),
             "['bwd_layer_1', 'bwd_layer_3', 'fwd_layer_0', 'fwd_layer_2']",
         )
-        fused = {node_fx_id(op.node) for op in scheduled.resolve(scheduled.fuse)}
+        delegated = {
+            node_fx_id(op.node) for op in scheduled.resolve(scheduled.delegate)
+        }
         for scope in (ig.fwd.layers, ig.bwd.layers):
             for op in ig.resolve(scope):
-                assert node_metadata(op.node)["fx_node_id"] in fused, op
+                assert node_metadata(op.node)["fx_node_id"] in delegated, op
 
         expected = trace.replay(x)
         with torch.no_grad():
@@ -536,13 +538,13 @@ getitem 0""",
             torch.testing.assert_close(g, e, rtol=0, atol=0)
 
     @requires_gpus(1)
-    def test_fused_regions_take_constants_as_call_arguments(self) -> None:
+    def test_delegated_regions_take_constants_as_call_arguments(self) -> None:
         trace, _ = _trace()
         ig = trace.indexed_graph
         plan = SchedulePlan(ig)
         for i in ig.fwd.layers:
             layer = ig.fwd.layers[i]
-            plan.fuse(
+            plan.delegate(
                 "tail",
                 [layer.tanh, layer.detach, layer.mul, layer.add],
             )
@@ -559,7 +561,7 @@ getitem 0""",
         ig = trace.indexed_graph
         plan = SchedulePlan(ig)
         layer = ig.fwd.layers[0]
-        plan.fuse("layer_0", [layer.proj.t, layer.tanh])
+        plan.delegate("layer_0", [layer.proj.t, layer.tanh])
         # proj.t feeds mm, whose result tanh consumes.
         with pytest.raises(
             ValueError,
@@ -572,7 +574,7 @@ getitem 0""",
             plan.apply().graph_module
 
     @requires_gpus(1)
-    def test_fused_custom_operator_keeps_its_traced_return(self) -> None:
+    def test_delegated_custom_operator_keeps_its_traced_return(self) -> None:
         @custom_op("cgfx_schedule_test::double")
         def double(x: torch.Tensor) -> torch.Tensor:
             return x * 2
@@ -584,9 +586,9 @@ getitem 0""",
         trace = make_cudagraph_fx(fn)(x)
         ig = trace.indexed_graph
         plan = SchedulePlan(ig)
-        plan.fuse("region", [ig.fwd])
+        plan.delegate("region", [ig.fwd])
         plan = SchedulePlan(plan.apply())
-        plan.fuse("inner", [plan.indexed_graph.fuse.region_0.double])
+        plan.delegate("inner", [plan.indexed_graph.delegate.region_0.double])
         gm = plan.apply().graph_module
         # The traced operator returns a flat list that the graph indexes; the torch
         # op registered under its name returns the tensor itself.
@@ -605,7 +607,7 @@ getitem 0""",
             if node.op != "output":
                 node_metadata(node).pop("fx_node_id", None)
         plan = SchedulePlan(ig)
-        plan.fuse("sin", [ig.fwd.sin])
+        plan.delegate("sin", [ig.fwd.sin])
         scheduled = plan.apply()
         with patch("torch_cudagraph_fx._interpreter.mark_kernels") as annotate:
             got = CudaGraphFxInterpreter(scheduled.graph_module).run(x)
@@ -621,7 +623,7 @@ getitem 0""",
                 export_graph(scheduled.graph_module.graph, path)
             assert not path.exists()
 
-    def test_fuse_allows_mixed_phases_but_requires_one_stream(self) -> None:
+    def test_delegate_allows_mixed_phases_but_requires_one_stream(self) -> None:
         graph = fx.Graph()
         value = graph.placeholder("value")
         nodes = []
@@ -638,12 +640,12 @@ getitem 0""",
             node_metadata(node)["execution"]["stream"] = stream
         ig = IndexedGraph(ig.graph_module)
         plan = SchedulePlan(ig)
-        plan.fuse("invalid", [ig.op_of(nodes[i]) for i in (1, 2)])
+        plan.delegate("invalid", [ig.op_of(nodes[i]) for i in (1, 2)])
         with self.assertRaisesRegex(ValueError, "multiple CUDA streams"):
             plan.apply().graph_module
         plan = SchedulePlan(ig)
-        plan.fuse("mixed", [ig.op_of(n) for n in reversed(nodes[2:])])
-        plan.fuse("fwd_main", [ig.op_of(n) for n in reversed(nodes[:2])])
+        plan.delegate("mixed", [ig.op_of(n) for n in reversed(nodes[2:])])
+        plan.delegate("fwd_main", [ig.op_of(n) for n in reversed(nodes[:2])])
         scheduled = plan.apply().graph_module
         self.assertExpectedInline(
             str(list(dict(scheduled.named_children()))),
@@ -667,18 +669,18 @@ getitem 0""",
         torch.testing.assert_close(scheduled(x), ig.graph_module(x), rtol=0, atol=0)
 
     @requires_gpus(1)
-    def test_fuse_forward_and_backward_together(self) -> None:
+    def test_delegate_forward_and_backward_together(self) -> None:
         trace, x = _trace()
         ig = trace.indexed_graph
         plan = SchedulePlan(ig)
-        plan.fuse("step", [ig.fwd, ig.bwd])
+        plan.delegate("step", [ig.fwd, ig.bwd])
         scheduled = plan.apply().graph_module
         expected = trace.replay(x)
         with torch.no_grad():
             got = CudaGraphFxInterpreter(scheduled).run(x)
         torch.testing.assert_close(got, expected, rtol=0, atol=0)
 
-    def test_fuse_keeps_selected_scalar_outputs_and_projections(self) -> None:
+    def test_delegate_keeps_selected_scalar_outputs_and_projections(self) -> None:
         graph = fx.Graph()
         value = graph.placeholder("value")
         chunks = graph.call_function(torch.ops.aten.split.Tensor, (value, 2))
@@ -695,7 +697,7 @@ getitem 0""",
         for node in (first, element, second):
             node_metadata(node)["tensor"] = {"storage_id": 0}
         plan = SchedulePlan(ig)
-        plan.fuse("region", [ig.fwd])
+        plan.delegate("region", [ig.fwd])
         scheduled = plan.apply().graph_module
         self.assertExpectedInline(
             str(
@@ -737,15 +739,15 @@ getitem 0""",
                     ig = _index(graph)
                     plan = SchedulePlan(ig)
                     if outlined:
-                        plan.fuse("middle", [ig.op_of(middle)])
-                    plan.fuse("region", [ig.op_of(first), ig.op_of(last)])
+                        plan.delegate("middle", [ig.op_of(middle)])
+                    plan.delegate("region", [ig.op_of(first), ig.op_of(last)])
                     if outcome not in ("moved", "kept"):
                         with self.assertRaisesRegex(ValueError, outcome):
                             plan.apply()
                         continue
                     scheduled = plan.apply().graph_module
                     names = [
-                        n.args[0] if n.target is fused_op else n.name
+                        n.args[0] if n.target is delegate_op else n.name
                         for n in scheduled.graph.nodes
                         if n.op != "get_attr"
                     ]
@@ -761,7 +763,7 @@ getitem 0""",
                     got = scheduled(x.clone())
                     torch.testing.assert_close(got, expected, rtol=0, atol=0)
 
-    def test_fuse_moves_consumers_after_the_call_and_keeps_producers(self) -> None:
+    def test_delegate_moves_consumers_after_the_call_and_keeps_producers(self) -> None:
         graph = fx.Graph()
         value, buffer, source = (
             graph.placeholder(name) for name in ("value", "buffer", "source")
@@ -774,13 +776,13 @@ getitem 0""",
         graph.output((consumer, last))
         ig = _index(graph)
         plan = SchedulePlan(ig)
-        plan.fuse("region", [ig.op_of(first), ig.op_of(last)])
+        plan.delegate("region", [ig.op_of(first), ig.op_of(last)])
         scheduled = plan.apply().graph_module
         # The copy writes the buffer before the region reads it, and exp feeds
         # the region: both stay. cos uses the region's output: it moves.
         self.assertExpectedInline(
             str([n.name for n in scheduled.graph.nodes if n.op == "call_function"]),
-            "['copy__default', 'exp_default', 'fused_op', 'getitem', 'getitem_1', 'cos_default']",
+            "['copy__default', 'exp_default', 'delegate_op', 'getitem', 'getitem_1', 'cos_default']",
         )
         value, buffer, source = torch.randn(4), torch.randn(4), torch.randn(4)
         torch.testing.assert_close(
@@ -790,7 +792,7 @@ getitem 0""",
             atol=0,
         )
 
-    def test_fuse_adds_the_views_between_selected_operators(self) -> None:
+    def test_delegate_adds_the_views_between_selected_operators(self) -> None:
         aten = torch.ops.aten
         graph = fx.Graph()
         value, weight = graph.placeholder("value"), graph.placeholder("weight")
@@ -808,13 +810,13 @@ getitem 0""",
         graph.output(tuple(n for n in graph.nodes if n.name in outside))
         ig = _index(graph)
         plan = SchedulePlan(ig)
-        plan.fuse("region", [ig.op_of(first), ig.op_of(last)])
+        plan.delegate("region", [ig.op_of(first), ig.op_of(last)])
         scheduled = plan.apply().graph_module
         # Views read the region's results (chunks, row) or feed it (square,
         # column); those before, after or beside it stay outside.
         self.assertExpectedInline(
             str([n.name for n in scheduled.graph.nodes if n.op == "call_function"]),
-            "['before', 'unrelated', 'fused_op', 'getitem', 'after']",
+            "['before', 'unrelated', 'delegate_op', 'getitem', 'after']",
         )
         region = scheduled.region_0.graph.nodes
         self.assertExpectedInline(
@@ -826,14 +828,14 @@ getitem 0""",
             scheduled(value, weight), ig.graph_module(value, weight), rtol=0, atol=0
         )
 
-    def test_fuse_library_custom_operators(self) -> None:
+    def test_delegate_library_custom_operators(self) -> None:
         graph = fx.Graph()
         value = graph.placeholder("value")
         scaled = graph.call_function(_scale, (value, 2.0))
         graph.output(graph.call_function(torch.ops.aten.sin.default, (scaled,)))
         ig = _index(graph)
         plan = SchedulePlan(ig)
-        plan.fuse("region", [ig.fwd])
+        plan.delegate("region", [ig.fwd])
         scheduled = plan.apply().graph_module
         x = torch.randn(4)
         torch.testing.assert_close(scheduled(x), ig.graph_module(x), rtol=0, atol=0)
@@ -854,18 +856,18 @@ getitem 0""",
         nodes = {name: graph.call_function(t, (value,)) for name, t in targets.items()}
         self.assertExpectedInline(
             "\n".join(
-                f"{name}: fusable={is_fusable(n)} barrier={is_barrier(n)}"
+                f"{name}: delegable={is_delegable(n)} barrier={is_barrier(n)}"
                 for name, n in nodes.items()
             ),
             """\
-aten: fusable=True barrier=False
-random: fusable=True barrier=False
-custom_op: fusable=True barrier=False
-functional_collective: fusable=False barrier=False
-eager_collective: fusable=False barrier=True
-event: fusable=False barrier=True
-flex_attention: fusable=False barrier=False
-invoke_subgraph: fusable=False barrier=True""",
+aten: delegable=True barrier=False
+random: delegable=True barrier=False
+custom_op: delegable=True barrier=False
+functional_collective: delegable=False barrier=False
+eager_collective: delegable=False barrier=True
+event: delegable=False barrier=True
+flex_attention: delegable=False barrier=False
+invoke_subgraph: delegable=False barrier=True""",
         )
 
     def test_regions_cross_independent_nodes_but_not_barriers(self) -> None:
@@ -882,8 +884,8 @@ invoke_subgraph: fusable=False barrier=True""",
                 ig = _index(graph)
                 node_metadata(middle)["execution"]["stream"] = stream
                 plan = SchedulePlan(ig)
-                plan.fuse("middle", [ig.op_of(middle)])
-                plan.fuse("region", [ig.op_of(first), ig.op_of(last)])
+                plan.delegate("middle", [ig.op_of(middle)])
+                plan.delegate("region", [ig.op_of(first), ig.op_of(last)])
                 scheduled = plan.apply().graph_module
                 value = torch.randn(4)
                 torch.testing.assert_close(
@@ -898,11 +900,11 @@ invoke_subgraph: fusable=False barrier=True""",
         graph.output(last)
         ig = _index(graph)
         plan = SchedulePlan(ig)
-        plan.fuse("region", [ig.op_of(first), ig.op_of(last)])
+        plan.delegate("region", [ig.op_of(first), ig.op_of(last)])
         with self.assertRaisesRegex(ValueError, "crosses the barrier record_event"):
             plan.apply()
 
-    def test_fuse_rejects_unsupported_selected_ops(self) -> None:
+    def test_delegate_rejects_unsupported_selected_ops(self) -> None:
         graph = fx.Graph()
         value = graph.placeholder("value")
         sine = graph.call_function(torch.ops.aten.sin.default, (value,))
@@ -912,11 +914,13 @@ invoke_subgraph: fusable=False barrier=True""",
         graph.output(reduced)
         ig = _index(graph)
         plan = SchedulePlan(ig)
-        plan.fuse("region", [ig.fwd])
-        with self.assertRaisesRegex(ValueError, "cannot fuse"):
+        plan.delegate("region", [ig.fwd])
+        with self.assertRaisesRegex(ValueError, "cannot delegate"):
             plan.apply()
 
-    def test_fuse_deduplicates_names_and_rejects_overlapping_selections(self) -> None:
+    def test_delegate_deduplicates_names_and_rejects_overlapping_selections(
+        self,
+    ) -> None:
         graph = fx.Graph()
         value = graph.placeholder("value")
         names = ("norm", "norm", "class", "layers[0].norm", "norm")
@@ -928,7 +932,7 @@ invoke_subgraph: fusable=False barrier=True""",
         ig = _index(graph)
         plan = SchedulePlan(ig)
         for name, node in zip(names, nodes):
-            plan.fuse(name, [ig.op_of(node)])
+            plan.delegate(name, [ig.op_of(node)])
         scheduled = plan.apply().graph_module
         self.assertExpectedInline(
             str(list(_regions(scheduled))),
@@ -938,12 +942,12 @@ invoke_subgraph: fusable=False barrier=True""",
         torch.testing.assert_close(scheduled(x), ig.graph_module(x), rtol=0, atol=0)
         for target in ("fwd.sin", "fwd.sin[*]"):
             with self.assertRaisesRegex(TypeError, "handles"):
-                plan.fuse("norm", [target])
-        plan.fuse("norm", [ig.fwd])
+                plan.delegate("norm", [target])
+        plan.delegate("norm", [ig.fwd])
         with self.assertRaises(KeyError):
             plan.apply()
 
-    def test_fuse_requires_producers_before_consumers(self) -> None:
+    def test_delegate_requires_producers_before_consumers(self) -> None:
         graph = fx.Graph()
         value = graph.placeholder("value")
         sine = graph.call_function(torch.ops.aten.sin.default, (value,))
@@ -952,7 +956,7 @@ invoke_subgraph: fusable=False barrier=True""",
         ig = _index(graph)
         sine.prepend(cosine)
         plan = SchedulePlan(ig)
-        plan.fuse("region", [ig.fwd])
+        plan.delegate("region", [ig.fwd])
         with self.assertRaisesRegex(RuntimeError, "used before it has been defined"):
             plan.apply()
 
@@ -968,8 +972,8 @@ invoke_subgraph: fusable=False barrier=True""",
         ig = _index(graph)
         original = str(graph)
         plan = SchedulePlan(ig)
-        plan.fuse("wide", [ig.op_of(n) for n in nodes])
-        plan.fuse("tail", [ig.op_of(tail)])
+        plan.delegate("wide", [ig.op_of(n) for n in nodes])
+        plan.delegate("tail", [ig.op_of(tail)])
         scheduled = plan.apply().graph_module
         value = torch.randn(4)
         torch.testing.assert_close(
@@ -992,7 +996,7 @@ invoke_subgraph: fusable=False barrier=True""",
         )
         original = deepcopy([node_metadata(n) for n in graph.nodes])
         plan = SchedulePlan(ig)
-        plan.fuse("region", [ig.op_of(first), ig.op_of(second)])
+        plan.delegate("region", [ig.op_of(first), ig.op_of(second)])
         scheduled = plan.apply().graph_module
         nodes = [n for n in scheduled.graph.nodes if n.op != "output"]
         call = _regions(scheduled)["region_0"]
@@ -1010,7 +1014,7 @@ invoke_subgraph: fusable=False barrier=True""",
         scheduled = plan.apply().graph_module
         torch.testing.assert_close(scheduled(x), ig.graph_module(x), rtol=0, atol=0)
 
-    def test_later_fusions_resolve_updated_index_and_preserve_source(self) -> None:
+    def test_later_delegates_resolve_updated_index_and_preserve_source(self) -> None:
         graph = fx.Graph()
         value = graph.placeholder("value")
         first = graph.call_function(torch.ops.aten.sin.default, (value,))
@@ -1020,27 +1024,27 @@ invoke_subgraph: fusable=False barrier=True""",
         ig = _index(graph)
         original = str(graph)
         plan = SchedulePlan(ig)
-        plan.fuse("pair", [ig.fwd.sin])
+        plan.delegate("pair", [ig.fwd.sin])
         with self.assertRaises(AttributeError):
-            plan.fuse("inner", [ig.fuse.pair_0.sin[0]])
+            plan.delegate("inner", [ig.delegate.pair_0.sin[0]])
         outlined = plan.apply()
         plan = SchedulePlan(outlined)
-        plan.fuse("inner", [outlined.fuse.pair_0.sin[0]])
-        plan.fuse("tail", [outlined.fwd.cos])
+        plan.delegate("inner", [outlined.delegate.pair_0.sin[0]])
+        plan.delegate("tail", [outlined.fwd.cos])
         scheduled = plan.apply()
         self.assertExpectedInline(
             "\n".join(op.path for op in scheduled),
             """\
-fuse.pair_0.sin[1]
-fuse.inner_1.sin
-fuse.tail_2.cos""",
+delegate.pair_0.sin[1]
+delegate.inner_1.sin
+delegate.tail_2.cos""",
         )
         assert "inner_1" in _regions(scheduled.graph_module.pair_0)
         second_plan = SchedulePlan(scheduled)
-        second_plan.fuse("inner", [scheduled.fuse.pair_0.sin[1]])
+        second_plan.delegate("inner", [scheduled.delegate.pair_0.sin[1]])
         again = second_plan.apply()
         assert "inner_3" in _regions(again.graph_module.pair_0)
-        assert scheduled.fuse.pair_0.sin[1].path == "fuse.pair_0.sin[1]"
+        assert scheduled.delegate.pair_0.sin[1].path == "delegate.pair_0.sin[1]"
         assert str(graph) == original
         x = torch.randn(4)
         for result in (scheduled, again):
@@ -1060,8 +1064,8 @@ fuse.tail_2.cos""",
         graph.output((last, result, value))
         ig = _index(graph)
         plan = SchedulePlan(ig)
-        plan.fuse("consumer", [ig.op_of(consumer), ig.op_of(result)])
-        plan.fuse("producer", [ig.op_of(first), ig.op_of(last)])
+        plan.delegate("consumer", [ig.op_of(consumer), ig.op_of(result)])
+        plan.delegate("producer", [ig.op_of(first), ig.op_of(last)])
         scheduled = plan.apply().graph_module
         self.assertExpectedInline(
             str(list(dict(scheduled.named_children()))), "['consumer_0', 'producer_1']"
@@ -1087,13 +1091,13 @@ fuse.tail_2.cos""",
         graph.output((third, fourth))
         ig = _index(graph)
         plan = SchedulePlan(ig)
-        plan.fuse("first", [ig.op_of(first), ig.op_of(third)])
-        plan.fuse("second", [ig.op_of(second), ig.op_of(fourth)])
+        plan.delegate("first", [ig.op_of(first), ig.op_of(third)])
+        plan.delegate("second", [ig.op_of(second), ig.op_of(fourth)])
         with self.assertRaisesRegex(
             ValueError,
             re.escape(
-                "fuse.first_0 is missing from the region but cannot be fused; split "
-                "the region (fwd.cos[0] -> fuse.first_0 -> fwd.cos[1])"
+                "delegate.first_0 is missing from the region but cannot be delegated; split "
+                "the region (fwd.cos[0] -> delegate.first_0 -> fwd.cos[1])"
             ),
         ):
             plan.apply().graph_module
@@ -1109,7 +1113,7 @@ fuse.tail_2.cos""",
         graph.output((last, middle, value))
         ig = _index(graph)
         plan = SchedulePlan(ig)
-        plan.fuse("region", [ig.op_of(first), ig.op_of(last)])
+        plan.delegate("region", [ig.op_of(first), ig.op_of(last)])
         scheduled = plan.apply().graph_module
         value, other = torch.randn(4), torch.randn(4)
         torch.testing.assert_close(

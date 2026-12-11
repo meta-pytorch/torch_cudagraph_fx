@@ -12,7 +12,7 @@ import expecttest
 import pytest
 import torch
 from torch_cudagraph_fx import (
-    fused_op,
+    delegate_op,
     IndexedGraph,
     make_cudagraph_fx,
     Op,
@@ -163,7 +163,7 @@ fwd.layers[0].norm.inner.add""",
         with graph.inserting_before(first):
             region = graph.get_attr("region_0")
         with graph.inserting_before(first):
-            call = graph.call_function(fused_op, ("region_0", region, value))
+            call = graph.call_function(delegate_op, ("region_0", region, value))
         region.meta[CUDAGRAPH_FX_METADATA_KEY] = call.meta[
             CUDAGRAPH_FX_METADATA_KEY
         ] = {}
@@ -175,17 +175,17 @@ fwd.layers[0].norm.inner.add""",
         assert ig["fwd.add[1]"] is survivor and group[1] is survivor
         assert list(group) == [survivor]
         assert ig.op_of(first) is None
-        assert ig["fuse.region_0.add"].node is copied
+        assert ig["delegate.region_0.add"].node is copied
         self.assertExpectedInline(
             "\n".join(op.path for op in ig),
             """\
 fwd.add[1]
-fuse.region_0.add""",
+delegate.region_0.add""",
         )
         self.assertExpectedInline(
             "\n".join(op.path for op in IndexedGraph(ig.graph_module)),
             """\
-fuse.region_0.add
+delegate.region_0.add
 fwd.add""",
         )
         with self.assertRaises(KeyError):
@@ -195,13 +195,14 @@ fwd.add""",
         clone = ig.copy()
         assert [op.path for op in clone] == [op.path for op in ig]
         assert clone["fwd.add[1]"].node is not survivor.node
-        assert clone["fuse.region_0.add"].node is not copied
+        assert clone["delegate.region_0.add"].node is not copied
         assert (
-            clone["fuse.region_0.add"].node.graph is clone.graph_module.region_0.graph
+            clone["delegate.region_0.add"].node.graph
+            is clone.graph_module.region_0.graph
         )
         with self.assertRaisesRegex(ValueError, "another index"):
             clone.resolve(survivor)
-        node_metadata(clone["fuse.region_0.add"].node)["module_fqn"] = "changed"
+        node_metadata(clone["delegate.region_0.add"].node)["module_fqn"] = "changed"
         assert node_metadata(copied) == {}
         clone.graph_module.graph.lint()
         value = torch.randn(4)

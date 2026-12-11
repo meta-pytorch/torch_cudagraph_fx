@@ -47,10 +47,10 @@ def is_graph_variable(value: Any) -> bool:
 loaded_kernels: dict[str, Callable[..., Any]] = {}
 
 
-def fused_op(
+def delegate_op(
     name: str, region: fx.GraphModule, *args: Any, cache_path: str | None = None
 ) -> Any:
-    """Run the fused region ``name``, whose operators are the graph ``region``, or
+    """Run the delegated region ``name``, whose operators are the graph ``region``, or
     the ``run`` of its kernel cache file ``cache_path``.
 
     The region is interpreted: its generated code would resolve custom operators
@@ -107,7 +107,7 @@ class CudaGraphFxInterpreter(fx.Interpreter):
         position: dict[int, int] = {}  # fx_node_id -> index of the node running it
         for i, node in enumerate(nodes):
             members = [node]
-            if node.target is fused_op:
+            if node.target is delegate_op:
                 members = self.fetch_attr(node.args[1].target).graph.nodes
             for member in members:
                 fx_id = _cgfx_meta(member).get(FX_NODE_ID_KEY)

@@ -32,9 +32,9 @@ from torch._library.custom_ops import OPDEFS
 from torch.fx.graph_module import _format_import_block
 from torch.package import sys_importer
 from torch.utils._pytree import tree_map
-from torch_cudagraph_fx._interpreter import fused_op, loaded_kernels
+from torch_cudagraph_fx._interpreter import delegate_op, loaded_kernels
 from torch_cudagraph_fx._metadata import node_metadata, node_tensor_meta
-from torch_cudagraph_fx._schedule import constant_type, is_fusable
+from torch_cudagraph_fx._schedule import constant_type, is_delegable
 from torch_cudagraph_fx._structured_graph import PythonOpOverload
 
 
@@ -125,7 +125,7 @@ def _dependencies(gm: fx.GraphModule, region: str) -> tuple[tuple[str, str], ...
         if node.op != "call_function" or node.target is operator.getitem:
             continue
         target = node.target
-        if not is_fusable(node):
+        if not is_delegable(node):
             raise ValueError(f"cached region {region} does not support {target}")
         fn = _python_definition(target)
         if fn is None:
@@ -352,7 +352,7 @@ def substitute_with_kernels(
         raise ValueError("kernel_cache_dir must be a local filesystem path")
     root = Path(cache_dir).expanduser().resolve()
     for node in gm.graph.nodes:
-        if node.target is not fused_op:
+        if node.target is not delegate_op:
             continue
         name, region = node.args[:2]
         submodule = gm.get_submodule(str(region.target))

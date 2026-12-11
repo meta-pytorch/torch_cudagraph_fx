@@ -25,7 +25,7 @@ from torch.utils._pytree import tree_structure
 from torch.utils.checkpoint import CheckpointPolicy
 from torch_cudagraph_fx import (
     custom_op,
-    fused_op,
+    delegate_op,
     make_cudagraph_fx,
     register_dataclass_pytree,
     SchedulePlan,
@@ -130,13 +130,13 @@ def _scheduled() -> tuple[fx.GraphModule, torch.Tensor, tuple[torch.Tensor, ...]
     plan = SchedulePlan(ig)
     for i in ig.fwd.layers:
         layer = ig.fwd.layers[i]
-        plan.fuse("tail", [layer.tanh, layer.detach, layer.mul, layer.add])
+        plan.delegate("tail", [layer.tanh, layer.detach, layer.mul, layer.add])
     return plan.apply().graph_module, x, trace.replay(x)
 
 
 def _kinds(gm: fx.GraphModule) -> dict[str, str]:
     return {
-        node_metadata(n)["fusion_region"]: node_metadata(n)["kernel_cache"]["kind"]
+        node_metadata(n)["delegate_region"]: node_metadata(n)["kernel_cache"]["kind"]
         for n in gm.graph.nodes
         if n.op != "output" and "kernel_cache" in node_metadata(n)
     }
@@ -183,15 +183,15 @@ def _cpu_region(
     value = graph.placeholder("value")
     value.meta[CUDAGRAPH_FX_METADATA_KEY] = {}
     attr = graph.get_attr("region")
-    call = graph.call_function(fused_op, ("region", attr, value))
+    call = graph.call_function(delegate_op, ("region", attr, value))
     attr.meta[CUDAGRAPH_FX_METADATA_KEY] = {}
-    call.meta[CUDAGRAPH_FX_METADATA_KEY] = {"fusion_region": "region"}
+    call.meta[CUDAGRAPH_FX_METADATA_KEY] = {"delegate_region": "region"}
     graph.output(call)
     return fx.GraphModule({"region": region}, graph)
 
 
 def _cache_file(gm: fx.GraphModule) -> Path:
-    call = next(n for n in gm.graph.nodes if n.target is fused_op)
+    call = next(n for n in gm.graph.nodes if n.target is delegate_op)
     return Path(node_metadata(call)["kernel_cache"]["path"])
 
 
@@ -303,7 +303,7 @@ class TestCudaGraphFxKernelCache(expecttest.TestCase):
             value = torch.tensor([1.0, -2.0])
             torch.testing.assert_close(gm(value), -value, rtol=0, atol=0)
 
-    def test_regions_hold_the_operators_fuse_accepts(self) -> None:
+    def test_regions_hold_the_operators_delegate_accepts(self) -> None:
         library_neg = torch.ops.cgfx_kernel_cache_test.library_neg.default
         value = torch.tensor([1.0, -2.0])
         with TemporaryDirectory() as tmp_dir:
@@ -476,7 +476,7 @@ def reference(in0):
                 "tail_0": "implementation",
                 "tail_1": "implementation",
             }
-            calls = [n for n in gm.graph.nodes if n.target is fused_op]
+            calls = [n for n in gm.graph.nodes if n.target is delegate_op]
             assert {n.kwargs["cache_path"] for n in calls} == {
                 str(file.resolve()) for file in files
             }

@@ -181,7 +181,7 @@ def cgfx_compile(
 ) -> CompiledFunction[_P, _R] | Callable[[Callable[_P, _R]], CompiledFunction[_P, _R]]:
     """Compile on the first call and replay subsequent calls.
 
-    ``schedule(plan)`` adds fusion requests to a compiler-owned SchedulePlan and
+    ``schedule(plan)`` adds delegate requests to a compiler-owned SchedulePlan and
     returns None. It runs once after tracing and is not called during replay.
     ``pool`` and ``stream`` set the memory pool and stream of both the tracing
     capture and the CUDA graph capture, as in ``torch.cuda.graph``.
@@ -194,7 +194,7 @@ def cgfx_compile(
       the loop variables, e.g. ``mul[2 * m + 1]`` for microbatch ``m``, instead
       of matching paths with patterns, so that reading the schedule shows what
       each region holds.
-    - List only the operators that launch kernels; ``SchedulePlan.fuse`` adds
+    - List only the operators that launch kernels; ``SchedulePlan.delegate`` adds
       the views between them.
 
     ``for op in plan.indexed_graph: print(op.path)`` lists the paths; a path
@@ -208,7 +208,7 @@ def cgfx_compile(
             ig = plan.indexed_graph
             for i in ig.fwd.layers:
                 F, B = ig.fwd.layers[i], ig.bwd.layers[i]
-                plan.fuse(
+                plan.delegate(
                     "attn_residual_ffn_norm",
                     [
                         F.add[0],
@@ -221,7 +221,7 @@ def cgfx_compile(
                     ],
                 )
                 norm = B.ffn_norm
-                plan.fuse(
+                plan.delegate(
                     "ffn_norm_bwd",
                     [
                         *norm.mul[0:8],

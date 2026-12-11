@@ -185,10 +185,10 @@ directly under their phase: `ig.bwd.add[0]`, `ig.bwd.add[1]`, and so on.
 
 ### Schedule plans
 
-A `SchedulePlan` records edits against the index. Each `fuse(name, targets)`
+A `SchedulePlan` records edits against the index. Each `delegate(name, targets)`
 call defines one region from `Op`, `OpGroup` or `Scope` handles; `apply()`
 returns a transformed copy of the index whose `graph_module` runs each region as
-`fused_op(name, region, *args)`, where `region` is the submodule holding its
+`delegate_op(name, region, *args)`, where `region` is the submodule holding its
 operators:
 
 ```python
@@ -198,7 +198,7 @@ ig = fx_trace.indexed_graph
 plan = SchedulePlan(ig)
 for i in ig.fwd.layers:
     layer = ig.fwd.layers[i]
-    plan.fuse("norm", [layer.norm])
+    plan.delegate("norm", [layer.norm])
 graph_module = plan.apply().graph_module
 ```
 
@@ -237,27 +237,27 @@ Here the source stream records a ready event just before `sin`. The stats
 stream waits on it, runs `sin`, and records a done event. The source can run
 `mm` concurrently and waits on done immediately before `add`.
 
-`assign_stream` accepts an operator, a fused-call handle, a group, a scope,
+`assign_stream` accepts an operator, a delegate-call handle, a group, a scope,
 or a sequence of handles. The selection must form one contiguous block in the
 final graph on one original stream. Each assignment returns a distinct branch;
 equal stream names share a CUDA stream. Join each branch exactly once.
 `join(branch)` explicitly rejoins at graph exit.
 
 `apply()` executes the schedule edits in declaration order on a fresh graph
-copy. A later move or fusion can change the final block or anchor: a fused call
+copy. A later move or delegate can change the final block or anchor: a delegate call
 inherits a branch shared by all its compute operators, and a join before an
-operator absorbed by a fusion waits before the fused call. The plan validates
+operator absorbed by a delegate waits before the delegate call. The plan validates
 the final order before inserting any events. The join must follow the block on
 its original stream and precede the first consumer, conflicting storage
 access (including a write through an alias), or ordering barrier.
 
-`fuse()` returns a handle for placing a whole fused call. Moves respect earlier
+`delegate()` returns a handle for placing a whole delegate call. Moves respect earlier
 stream assignments. Replay retains the block inputs until the join and calls
 `record_stream(original_stream)` on escaping CUDA outputs for allocator safety.
 
 ### Kernel caches
 
-`substitute_with_kernels(graph_module, cache_dir)` looks up each fused region
+`substitute_with_kernels(graph_module, cache_dir)` looks up each delegated region
 in a two-level cache, `<cache_dir>/pat_<pattern>/<specialization>.py`. The
 pattern hashes the region's operator structure, ignoring literal values and
 view placement; the specialization hashes its `SPEC`: tensor interface (shapes,
@@ -295,7 +295,7 @@ from torch_cudagraph_fx import cgfx_compile, SchedulePlan
 def configure_schedule(plan: SchedulePlan) -> None:
     ig = plan.indexed_graph
     for i in ig.fwd.layers:
-        plan.fuse("layer", [ig.fwd.layers[i]])
+        plan.delegate("layer", [ig.fwd.layers[i]])
 
 
 @cgfx_compile(schedule=configure_schedule, kernel_cache_dir="/path/to/kernel_cache")
@@ -306,13 +306,13 @@ def train_step(batch):
 ```
 
 The first call traces the function and creates a `SchedulePlan` for the traced
-graph. The optional `schedule(plan)` callback adds fusion requests using handles
+graph. The optional `schedule(plan)` callback adds delegate requests using handles
 from `plan.indexed_graph` and returns `None`. The compiler applies the plan,
-substitutes cached kernels for fused regions (creating stubs for new
+substitutes cached kernels for delegated regions (creating stubs for new
 specializations), captures the result into one CUDA graph and replays it.
 Later calls replay the graph without invoking the callback. Create a new
 compiled callable to trace and configure another plan. Omitting `schedule`
-keeps the trace unfused. The compiled callable exposes `graph_module` and
+keeps the trace undelegated. The compiled callable exposes `graph_module` and
 `cuda_graph` after its first call.
 
 Missing kernels emit warnings rather than raising; `cgfx_compile` always uses

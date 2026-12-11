@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import expecttest
 import pytest
 import torch
-from torch_cudagraph_fx import cgfx_compile, fused_op, SchedulePlan
+from torch_cudagraph_fx import cgfx_compile, delegate_op, SchedulePlan
 from torch_cudagraph_fx._metadata import node_metadata
 from utils import requires_gpus
 
@@ -42,7 +42,7 @@ def configure_schedule(plan: SchedulePlan) -> None:
     ig = plan.indexed_graph
     for i in ig.fwd.layers:
         for name, phase in (("fwd", ig.fwd), ("bwd", ig.bwd)):
-            plan.fuse(f"{name}_layer", [phase.layers[i]])
+            plan.delegate(f"{name}_layer", [phase.layers[i]])
 
 
 class TestCudaGraphFxCompile(expecttest.TestCase):
@@ -75,7 +75,7 @@ class TestCudaGraphFxCompile(expecttest.TestCase):
             kinds = {
                 node_metadata(n)["kernel_cache"]["kind"]
                 for n in compiled.graph_module.graph.nodes
-                if n.target is fused_op
+                if n.target is delegate_op
             }
             assert kinds == {"reference"} and any(cache_dir.glob("pat_*/*.py"))
             with pytest.raises(ValueError, match="differs from the traced value"):
@@ -131,7 +131,7 @@ class TestCudaGraphFxCompile(expecttest.TestCase):
             kinds = {
                 node_metadata(n)["kernel_cache"]["kind"]
                 for n in lowered.graph_module.graph.nodes
-                if n.target is fused_op
+                if n.target is delegate_op
             }
             assert kinds == {"reference"}
             with pytest.raises(RuntimeError, match="has not been called yet"):
@@ -143,7 +143,7 @@ class TestCudaGraphFxCompile(expecttest.TestCase):
 
         def configure(plan: SchedulePlan) -> None:
             events.append("schedule")
-            plan.fuse("sin", [plan.indexed_graph.fwd.sin])
+            plan.delegate("sin", [plan.indexed_graph.fwd.sin])
 
         @cgfx_compile(schedule=configure)
         def step(x: torch.Tensor) -> torch.Tensor:
@@ -155,7 +155,7 @@ class TestCudaGraphFxCompile(expecttest.TestCase):
             x = torch.randn(4, device="cuda")
             torch.testing.assert_close(step(x), x.sin().cos(), rtol=0, atol=0)
             assert events == ["trace", "schedule"]
-        assert any(n.target is fused_op for n in step.graph_module.graph.nodes)
+        assert any(n.target is delegate_op for n in step.graph_module.graph.nodes)
         new_step = cgfx_compile(step.__wrapped__, schedule=configure)
         assert events == ["trace", "schedule"]
         x = torch.randn(4, device="cuda")

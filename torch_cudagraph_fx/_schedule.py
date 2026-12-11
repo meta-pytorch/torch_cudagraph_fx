@@ -17,7 +17,7 @@ import torch
 import torch.fx as fx
 from torch.utils._pytree import tree_leaves
 from torch_cudagraph_fx._indexed_graph import IndexedGraph, Op, OpGroup, Scope
-from torch_cudagraph_fx._interpreter import fused_op
+from torch_cudagraph_fx._interpreter import delegate_op
 from torch_cudagraph_fx._metadata import (
     CUDAGRAPH_FX_METADATA_KEY,
     FX_NODE_ID_KEY,
@@ -49,7 +49,7 @@ def is_barrier(node: fx.Node) -> bool:
     target = node.target
     if node.op == "call_module":
         return True
-    if node.op != "call_function" or target in (operator.getitem, fused_op):
+    if node.op != "call_function" or target in (operator.getitem, delegate_op):
         return False
     if isinstance(target, torch._ops.HigherOrderOperator):
         return target.name() not in _FUNCTIONAL_HIGHER_ORDER_OPS
@@ -62,7 +62,7 @@ def is_barrier(node: fx.Node) -> bool:
     }
 
 
-def is_fusable(node: fx.Node) -> bool:
+def is_delegable(node: fx.Node) -> bool:
     """Any operator with a schema, except collectives and barriers."""
     target = node.target
     return (
@@ -113,8 +113,8 @@ class OutlineRegion:
         }
         if not selected:
             raise ValueError(f"region {self.name} is empty")
-        if unfusable := [n for n in selected if not is_fusable(n)]:
-            raise ValueError(f"region {self.name} cannot fuse {unfusable[:3]}")
+        if rejected := [n for n in selected if not is_delegable(n)]:
+            raise ValueError(f"region {self.name} cannot delegate {rejected[:3]}")
         if len({n.graph for n in selected}) != 1:
             raise ValueError(f"region {self.name} selects nodes from different graphs")
         selected.update(_views_inside(selected))
@@ -127,7 +127,7 @@ class OutlineRegion:
                     pending.append(user)
         nodes = [n for n in _span(min(selected), max(selected)) if n in selected]
         gm = nodes[0].graph.owning_module
-        if self.name in indexed_graph.fuse or hasattr(gm, self.name):
+        if self.name in indexed_graph.delegate or hasattr(gm, self.name):
             raise ValueError(f"region {self.name!r} is already a graph attribute")
         moved = _check_region(nodes, self.name, indexed_graph)
         anchor = nodes[-1]
@@ -149,12 +149,12 @@ class OutlineRegion:
             region = gm.graph.get_attr(self.name)
         with gm.graph.inserting_after(region):
             call = gm.graph.call_function(
-                fused_op, (self.name, region, *inputs, *constants)
+                delegate_op, (self.name, region, *inputs, *constants)
             )
         region.meta[CUDAGRAPH_FX_METADATA_KEY] = {}
         call.meta[CUDAGRAPH_FX_METADATA_KEY] = {
             "execution": {"stream": node_stream(nodes[0])},
-            "fusion_region": self.name,
+            "delegate_region": self.name,
             "storage_reads": list(set().union(*(_reads(n) for n in nodes))),
             "storage_writes": list(set().union(*(_writes(n) for n in nodes))),
         }
@@ -208,7 +208,7 @@ class SchedulePlan:
     def __init__(self, indexed_graph: IndexedGraph) -> None:
         self.indexed_graph = indexed_graph
         self._operations: list[_Move | StreamBranch | _Join | OutlineRegion] = []
-        self._next_region = len(indexed_graph.fuse)
+        self._next_region = len(indexed_graph.delegate)
 
     def _targets(self, target: PlacementTarget) -> list[_Target]:
         if isinstance(target, OutlineRegion):
@@ -217,7 +217,7 @@ class SchedulePlan:
                 0 <= index < len(self._operations) and self._operations[index] is target
             ):
                 raise ValueError(
-                    f"fusion {target.name!r} was not recorded by this plan"
+                    f"delegate {target.name!r} was not recorded by this plan"
                 )
             return [target]
         return [op.path for op in self.indexed_graph.resolve(target)]
@@ -225,7 +225,7 @@ class SchedulePlan:
     def _single_target(self, target: PlacementTarget) -> _Target:
         ops = self._targets(target)
         if len(ops) != 1:
-            raise ValueError("expected a single operator or fused call")
+            raise ValueError("expected a single operator or delegate call")
         return ops[0]
 
     def move(
@@ -235,7 +235,7 @@ class SchedulePlan:
         before: PlacementTarget | None = None,
         after: PlacementTarget | None = None,
     ) -> None:
-        """Place one operator or fusion immediately before or after an anchor on its stream."""
+        """Place one operator or delegate call immediately before or after an anchor on its stream."""
         if (before is None) == (after is None):
             raise ValueError("move requires exactly one of before or after")
         anchor = before if before is not None else after
@@ -283,8 +283,8 @@ class SchedulePlan:
             _Join(branch, None if before is None else self._single_target(before))
         )
 
-    def fuse(self, name: str, targets: Sequence[Selection]) -> OutlineRegion:
-        """Fuse the selected operators and return the fused call's scheduling handle.
+    def delegate(self, name: str, targets: Sequence[Selection]) -> OutlineRegion:
+        """Delegate the selected operators to one call and return its scheduling handle.
 
         The views between the operators that read their results or feed them join
         the region when the plan is applied.
@@ -296,7 +296,7 @@ class SchedulePlan:
         ops = []
         for target in targets:
             if not isinstance(target, (Scope, OpGroup, Op)):
-                raise TypeError("fusion targets must be Op, OpGroup or Scope handles")
+                raise TypeError("delegate targets must be Op, OpGroup or Scope handles")
             ops.extend(self.indexed_graph.resolve(target))
         region = OutlineRegion(
             f"{name}_{self._next_region}",
@@ -322,7 +322,7 @@ class SchedulePlan:
                 return calls[target]
             if target in owners:
                 raise ValueError(
-                    f"{target} is inside {owners[target].name}; move the fused call as a unit"
+                    f"{target} is inside {owners[target].name}; move the delegate call as a unit"
                 )
             return indexed_graph.resolve(target)[0].node
 
@@ -357,7 +357,7 @@ class SchedulePlan:
                             for path in region.paths
                         ):
                             raise ValueError(
-                                f"assign {region.name} as a unit using its fusion handle or all of its compute operators"
+                                f"assign {region.name} as a unit using its delegate handle or all of its compute operators"
                             )
                         target = region
                     node = resolve(target)
@@ -510,7 +510,7 @@ def _logical_stream(
 
 
 def _move_unit(node: fx.Node) -> list[fx.Node]:
-    if node.target is not fused_op:
+    if node.target is not delegate_op:
         return [node]
     # The submodule lookup and tuple projections travel with the kernel call.
     module = node.args[1]
@@ -752,7 +752,7 @@ def _is_random(node: fx.Node) -> bool:
 
 def _writes(node: fx.Node) -> set[Storage]:
     """Torch exposes argument alias information only through OpOverload._schema."""
-    if node.target is fused_op:
+    if node.target is delegate_op:
         return set(node_metadata(node)["storage_writes"])
     if not isinstance(node.target, torch.library.OpOverload):
         return set()
@@ -782,7 +782,7 @@ def _storages(nodes: Sequence[fx.Node]) -> set[int]:
 
 
 def _reads(node: fx.Node) -> set[Storage]:
-    if node.target is fused_op:
+    if node.target is delegate_op:
         return set(node_metadata(node)["storage_reads"])
     reads: set[Storage] = set(_storages(node.all_input_nodes))
     if _is_random(node):
@@ -793,8 +793,8 @@ def _reads(node: fx.Node) -> set[Storage]:
 def _path(node: fx.Node, indexed_graph: IndexedGraph) -> str:
     while node.target is operator.getitem:
         node = node.args[0]
-    if node.target is fused_op:
-        return f"fuse.{node.args[0]}"
+    if node.target is delegate_op:
+        return f"delegate.{node.args[0]}"
     op = indexed_graph.op_of(node)
     return node.name if op is None else op.path
 
@@ -831,9 +831,9 @@ def _missing_error(
     chain = " -> ".join(dict.fromkeys(_path(n, indexed_graph) for n in path))
     verb, it = ("is", "it") if len(names) == 1 else ("are", "them")
     problem = f"region {name}: {', '.join(names)} {verb} missing from the region"
-    if all(is_fusable(n) for n in missing if n.target is not operator.getitem):
+    if all(is_delegable(n) for n in missing if n.target is not operator.getitem):
         return ValueError(f"{problem}; add {it} to form a valid region ({chain})")
-    return ValueError(f"{problem} but cannot be fused; split the region ({chain})")
+    return ValueError(f"{problem} but cannot be delegated; split the region ({chain})")
 
 
 def _check_region(

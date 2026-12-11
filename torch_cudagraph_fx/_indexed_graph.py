@@ -15,7 +15,7 @@ from typing import Any, overload
 
 import torch
 import torch.fx as fx
-from torch_cudagraph_fx._interpreter import fused_op
+from torch_cudagraph_fx._interpreter import delegate_op
 from torch_cudagraph_fx._metadata import (
     CUDAGRAPH_FX_METADATA_KEY,
     node_autograd_meta,
@@ -154,7 +154,7 @@ class Scope:
 class IndexedGraph:
     def __init__(self, graph_module: fx.GraphModule) -> None:
         self.graph_module = graph_module
-        self._roots = {name: Scope(name, name, None) for name in (*PHASES, "fuse")}
+        self._roots = {name: Scope(name, name, None) for name in (*PHASES, "delegate")}
         self._by_node: dict[fx.Node, Op] = {}
         self._by_path: dict[str, Op] = {}
         self._index_module(graph_module)
@@ -164,7 +164,7 @@ class IndexedGraph:
         for node in gm.graph.nodes:
             if node.op == "output":
                 continue
-            if node.target is fused_op:
+            if node.target is delegate_op:
                 region = self._region(node)
                 self._index_module(gm.get_submodule(str(node.args[1].target)), region)
                 continue
@@ -200,7 +200,7 @@ class IndexedGraph:
         self._by_node[node] = op
 
     def _region(self, call: fx.Node) -> Scope:
-        namespace = node_metadata(call).get("index_namespace", "fuse")
+        namespace = node_metadata(call).get("index_namespace", "delegate")
         if namespace not in self._roots:
             self._roots[namespace] = Scope(namespace, namespace, None)
         root = self._roots[namespace]
@@ -270,8 +270,8 @@ class IndexedGraph:
         return self._roots["bwd"]
 
     @property
-    def fuse(self) -> Scope:
-        return self._roots["fuse"]
+    def delegate(self) -> Scope:
+        return self._roots["delegate"]
 
     def ops(self) -> list[Op]:
         return list(self)

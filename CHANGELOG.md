@@ -13,9 +13,9 @@
   capturing, for callers that capture CUDA graphs themselves.
 - `pool` and `stream` options on `make_cudagraph_fx` and `cgfx_compile` for the
   memory pool and stream of their captures.
-- `substitute_with_kernels`: editable per-specialization kernel caches for fused
+- `substitute_with_kernels`: editable per-specialization kernel caches for delegated
   regions.
-- `SchedulePlan` with `fuse`: outline operator regions into `fused_op` calls,
+- `SchedulePlan` with `delegate`: outline operator regions into `delegate_op` calls,
   lowered deterministically to graph transformations.
 - `CudaGraphFxTrace.indexed_graph`: operators addressable by phase, module path and
   operator name, with module attribution for backward operators.

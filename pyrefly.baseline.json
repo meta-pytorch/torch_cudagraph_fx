@@ -968,8 +968,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -980,8 +980,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -992,8 +992,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1004,8 +1004,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1016,8 +1016,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1028,8 +1028,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1040,8 +1040,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1124,8 +1124,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1136,8 +1136,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1148,8 +1148,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1160,8 +1160,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1172,8 +1172,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[str]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[str]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[str]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[str]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1184,8 +1184,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1196,8 +1196,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1208,8 +1208,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1268,8 +1268,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1280,8 +1280,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1292,8 +1292,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1304,8 +1304,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
@@ -1316,8 +1316,8 @@
       "path": "tests/test_schedule.py",
       "code": -2,
       "name": "bad-argument-type",
-      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
-      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.fuse`",
+      "description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
+      "concise_description": "Argument `list[Op | None]` is not assignable to parameter `targets` with type `Sequence[Selection]` in function `torch_cudagraph_fx._schedule.SchedulePlan.delegate`",
       "severity": "error"
     },
     {
